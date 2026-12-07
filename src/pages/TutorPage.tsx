@@ -11,19 +11,15 @@ import {
   ChevronRight,
   Clock,
   History,
-  KeyRound,
-  Eye,
-  EyeOff,
-  Trash2,
   SlidersHorizontal,
 } from 'lucide-react';
 import { collection, doc, getDocs, setDoc, query, where } from 'firebase/firestore';
 import { db, sanitizeFirestoreDoc } from '../firebase';
 import { useAuth } from '../context/AuthContext';
+import { useSyncedSchoolContext } from '../hooks/useSyncedSchoolContext';
 import { TutorChatMessage, TutorSession } from '../types';
 import { AIMarkdownMath } from '../components/common/AIMarkdownMath';
 import { getApiUrl } from '../services/apiConfig';
-import { generateClientTutorFallback } from '../services/localTutorFallback';
 import {
   LiveMorphIcon,
   LiveOrbitalScienceGraphic,
@@ -36,8 +32,9 @@ interface TutorPageProps {
 
 export const TutorPage: React.FC<TutorPageProps> = ({ initialTopic = '' }) => {
   const { userProfile } = useAuth();
-  const [subject, setSubject] = useState('Physics');
-  const [topic, setTopic] = useState(initialTopic || 'Newtonian Dynamics & Energy Conservation');
+  const schoolContext = useSyncedSchoolContext();
+  const [subject, setSubject] = useState('General / Any Topic');
+  const [topic, setTopic] = useState(initialTopic || '');
   const [style, setStyle] = useState<'step_by_step' | 'simple' | 'socratic' | 'detailed'>('step_by_step');
   const [enableThinking, setEnableThinking] = useState(false);
 
@@ -45,61 +42,17 @@ export const TutorPage: React.FC<TutorPageProps> = ({ initialTopic = '' }) => {
   const [messages, setMessages] = useState<TutorChatMessage[]>([
     {
       role: 'assistant',
-      content: `Hello ${userProfile?.fullName || 'scholar'}! I'm your Gemini AI Academic Tutor, powered by Google Gemini AI.
-You can ask me ANY question freely on **${subject}**, past papers, organic chemistry mechanisms, physics vectors, or pure mathematics theorems without needing pre-prepared questions.
+      content: `Hello ${userProfile?.fullName || 'scholar'}! I'm **Gemini AI**.
+Ask me **any question** freely — science, mathematics, coding, history, essays, translations, past papers, or everyday curiosity.
 
-Type any question below and I will break it down step-by-step for you!`,
+Type any question below to get a live response!`,
       timestamp: new Date().toISOString(),
     },
   ]);
   const [loading, setLoading] = useState(false);
   const [savedSessions, setSavedSessions] = useState<TutorSession[]>([]);
   const [currentSessionId, setCurrentSessionId] = useState<string>(`session-${Date.now()}`);
-
-  // Custom Gemini API Key state
-  const [customApiKey, setCustomApiKey] = useState<string>(() => {
-    try {
-      return localStorage.getItem('znc_custom_gemini_api_key') || '';
-    } catch {
-      return '';
-    }
-  });
-  const [apiKeyDraft, setApiKeyDraft] = useState<string>(() => {
-    try {
-      return localStorage.getItem('znc_custom_gemini_api_key') || '';
-    } catch {
-      return '';
-    }
-  });
-  const [showApiKeyPanel, setShowApiKeyPanel] = useState(false);
-  const [showApiKeyText, setShowApiKeyText] = useState(false);
-  const [apiKeyStatus, setApiKeyStatus] = useState<string | null>(null);
   const [showMobileConfig, setShowMobileConfig] = useState(false);
-
-  const handleSaveApiKey = () => {
-    const trimmed = apiKeyDraft.trim();
-    setCustomApiKey(trimmed);
-    try {
-      if (trimmed) {
-        localStorage.setItem('znc_custom_gemini_api_key', trimmed);
-        setApiKeyStatus('Custom Gemini API key saved for AI chats.');
-      } else {
-        localStorage.removeItem('znc_custom_gemini_api_key');
-        setApiKeyStatus('Cleared custom key; using server default if configured.');
-      }
-    } catch {}
-    setTimeout(() => setApiKeyStatus(null), 3500);
-  };
-
-  const handleClearApiKey = () => {
-    setApiKeyDraft('');
-    setCustomApiKey('');
-    try {
-      localStorage.removeItem('znc_custom_gemini_api_key');
-    } catch {}
-    setApiKeyStatus('Custom API key removed.');
-    setTimeout(() => setApiKeyStatus(null), 3000);
-  };
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
@@ -144,34 +97,32 @@ Type any question below and I will break it down step-by-step for you!`,
     setLoading(true);
 
     try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      const activeCustomKey = customApiKey.trim();
-      if (activeCustomKey) {
-        headers['x-gemini-api-key'] = activeCustomKey;
-      }
-
       const response = await fetch(getApiUrl('/api/gemini/tutor'), {
         method: 'POST',
-        headers,
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           subject,
           topic,
           style,
           enableThinking,
-          apiKey: activeCustomKey || undefined,
           messages: newMessages.map((m) => ({ role: m.role, content: m.content })),
+          studentContext: {
+            ...schoolContext,
+            studentName: userProfile?.fullName || schoolContext.studentName,
+          },
         }),
       });
 
       const contentType = response.headers.get('content-type') || '';
-      if (!response.ok || !contentType.includes('application/json')) {
-        if (response.status === 404 || response.status === 405 || contentType.includes('text/html')) {
-          throw new Error('BACKEND_UNAVAILABLE');
-        }
-        throw new Error(`HTTP ${response.status}`);
+      if (!contentType.includes('application/json')) {
+        throw new Error('AI server endpoint is unreachable. Please verify the backend API deployment and GEMINI_API_KEY configuration.');
       }
 
       const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data?.error || `HTTP ${response.status}`);
+      }
+
       const assistantMsg: TutorChatMessage = {
         role: 'assistant',
         content: data.reply || 'I ran into a momentary issue formulating that response. Please try again.',
@@ -198,29 +149,13 @@ Type any question below and I will break it down step-by-step for you!`,
         console.warn('Could not save tutor session history to Firestore:', persistErr);
       }
     } catch (error: any) {
-      console.warn('Tutor fallback activated:', error?.message || error);
-      const fallbackReply = generateClientTutorFallback(textToSend, subject, topic, style);
-      const fallbackMsg: TutorChatMessage = {
+      const errorText = error?.message || 'Unable to reach Gemini AI right now. Please try again.';
+      const errMsg: TutorChatMessage = {
         role: 'assistant',
-        content: fallbackReply,
+        content: `**Gemini AI Error:** ${errorText}`,
         timestamp: new Date().toISOString(),
       };
-      const finalMessages = [...newMessages, fallbackMsg];
-      setMessages(finalMessages);
-
-      try {
-        const sessionDoc: TutorSession = {
-          id: currentSessionId,
-          studentId: userProfile?.userId || 'student_scholar',
-          subject,
-          topic,
-          style,
-          messages: finalMessages,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-        };
-        await setDoc(doc(db, 'tutorSessions', currentSessionId), sanitizeFirestoreDoc(sessionDoc), { merge: true });
-      } catch {}
+      setMessages([...newMessages, errMsg]);
     } finally {
       setLoading(false);
     }
@@ -266,18 +201,6 @@ Type any question below and I will break it down step-by-step for you!`,
 
         <div className="flex flex-wrap items-center gap-2 shrink-0 relative z-10">
           <button
-            onClick={() => setShowApiKeyPanel(!showApiKeyPanel)}
-            className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-xs font-bold transition-all shadow-md border ${
-              customApiKey
-                ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-500'
-                : 'bg-white/10 hover:bg-white/20 text-white border-white/20'
-            }`}
-          >
-            <KeyRound className="w-3.5 h-3.5 text-amber-300" />
-            <span>{customApiKey ? 'API Key Active' : 'Insert API Key'}</span>
-          </button>
-
-          <button
             onClick={handleStartNewSession}
             className="inline-flex items-center gap-2 rounded-xl bg-amber-500 hover:bg-amber-600 px-4 py-2.5 text-xs font-bold text-stone-950 transition-all shadow-md"
           >
@@ -286,64 +209,6 @@ Type any question below and I will break it down step-by-step for you!`,
           </button>
         </div>
       </div>
-
-      {showApiKeyPanel && (
-        <div className="rounded-2xl border border-amber-200 bg-amber-50/70 p-4 shadow-xs animate-in fade-in duration-150">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
-            <div>
-              <h3 className="text-xs font-bold text-stone-900 flex items-center gap-1.5">
-                <KeyRound className="w-4 h-4 text-amber-600" />
-                <span>Gemini API Key Configuration</span>
-              </h3>
-              <p className="text-[11px] text-stone-600 mt-0.5">
-                Paste your Google Gemini API key (e.g. AIza...) to power live AI answers directly in this chat and 244 AI. Stored locally in your browser.
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2 flex-1 max-w-xl">
-              <div className="relative flex-1 min-w-[200px]">
-                <input
-                  type={showApiKeyText ? 'text' : 'password'}
-                  value={apiKeyDraft}
-                  onChange={(e) => setApiKeyDraft(e.target.value)}
-                  placeholder="Paste Gemini API key (AIza...)"
-                  className="w-full rounded-xl border border-amber-300 bg-white py-2 pl-3 pr-9 text-xs text-stone-800 font-mono focus:outline-none focus:ring-2 focus:ring-amber-400"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowApiKeyText(!showApiKeyText)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-stone-400 hover:text-stone-700"
-                  title={showApiKeyText ? 'Hide Key' : 'Show Key'}
-                >
-                  {showApiKeyText ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                </button>
-              </div>
-              <button
-                type="button"
-                onClick={handleSaveApiKey}
-                className="rounded-xl bg-stone-900 hover:bg-stone-800 text-white px-4 py-2 text-xs font-bold transition-colors"
-              >
-                Save Key
-              </button>
-              {customApiKey && (
-                <button
-                  type="button"
-                  onClick={handleClearApiKey}
-                  className="rounded-xl border border-rose-200 bg-white hover:bg-rose-50 text-rose-700 px-3 py-2 text-xs font-semibold flex items-center gap-1 transition-colors"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Clear</span>
-                </button>
-              )}
-            </div>
-          </div>
-          {apiKeyStatus && (
-            <p className="text-[11px] font-semibold text-emerald-700 mt-2 flex items-center gap-1">
-              <CheckCircle className="w-3.5 h-3.5" />
-              <span>{apiKeyStatus}</span>
-            </p>
-          )}
-        </div>
-      )}
 
       {/* Mobile Config Drawer Toggle */}
       <div className="lg:hidden flex items-center justify-between gap-2">
@@ -378,6 +243,7 @@ Type any question below and I will break it down step-by-step for you!`,
                 onChange={(e) => setSubject(e.target.value)}
                 className="w-full rounded-lg border border-stone-200 bg-stone-50 p-2 text-xs text-stone-800 focus:bg-white focus:outline-none"
               >
+                <option value="General / Any Topic">General / Any Topic (Open Gemini AI)</option>
                 <option value="Combined Mathematics">Combined Mathematics</option>
                 <option value="Physics">Physics</option>
                 <option value="Chemistry">Chemistry</option>
@@ -506,18 +372,6 @@ Type any question below and I will break it down step-by-step for you!`,
               </span>
             </div>
             <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => setShowApiKeyPanel(!showApiKeyPanel)}
-                className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold border transition-colors ${
-                  customApiKey
-                    ? 'bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100'
-                    : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
-                }`}
-              >
-                <KeyRound className="w-3 h-3" />
-                <span>{customApiKey ? 'Custom API Key' : 'Insert API Key'}</span>
-              </button>
               {enableThinking && (
                 <span className="hidden sm:inline-flex items-center gap-1 rounded-full bg-blue-100 px-2.5 py-0.5 text-[10px] font-bold text-blue-800 border border-blue-200">
                   <BrainCircuit className="w-3 h-3 text-blue-600" />
