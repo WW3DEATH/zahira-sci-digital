@@ -24,9 +24,6 @@ import {
   Lock,
   Radio,
   Flag,
-  KeyRound,
-  Eye,
-  EyeOff,
   Trash2,
 } from 'lucide-react';
 import {
@@ -53,7 +50,6 @@ import {
 import { AIMarkdownMath } from '../components/common/AIMarkdownMath';
 import { sendDirectNotification } from '../services/notificationService';
 import { getApiUrl } from '../services/apiConfig';
-import { generateClientPvPFallback } from '../services/localTutorFallback';
 
 interface PvPQuizArenaPageProps {
   initialTab?: 'arena' | 'leaderboard';
@@ -170,50 +166,6 @@ export const PvPQuizArenaPage: React.FC<PvPQuizArenaPageProps> = ({
   // Leaderboard Controls
   const [lbMetric, setLbMetric] = useState<LeaderboardMetric>('most_points');
   const [lbPeriod, setLbPeriod] = useState<LeaderboardPeriod>('week');
-
-  // Custom Gemini API Key Configuration (synced with TutorPage via localStorage)
-  const [customApiKey, setCustomApiKey] = useState<string>(() => {
-    try {
-      return localStorage.getItem('znc_custom_gemini_api_key') || '';
-    } catch {
-      return '';
-    }
-  });
-  const [apiKeyDraft, setApiKeyDraft] = useState<string>(() => {
-    try {
-      return localStorage.getItem('znc_custom_gemini_api_key') || '';
-    } catch {
-      return '';
-    }
-  });
-  const [showApiKeyPanel, setShowApiKeyPanel] = useState(false);
-  const [showApiKeyText, setShowApiKeyText] = useState(false);
-  const [apiKeyStatus, setApiKeyStatus] = useState<string | null>(null);
-
-  const handleSaveApiKey = () => {
-    const trimmed = apiKeyDraft.trim();
-    setCustomApiKey(trimmed);
-    try {
-      if (trimmed) {
-        localStorage.setItem('znc_custom_gemini_api_key', trimmed);
-        setApiKeyStatus('Gemini API key saved! New PvP & Solo rounds will generate live AI questions.');
-      } else {
-        localStorage.removeItem('znc_custom_gemini_api_key');
-        setApiKeyStatus('Custom API key cleared; using server configuration if available.');
-      }
-    } catch {}
-    setTimeout(() => setApiKeyStatus(null), 4000);
-  };
-
-  const handleClearApiKey = () => {
-    setApiKeyDraft('');
-    setCustomApiKey('');
-    try {
-      localStorage.removeItem('znc_custom_gemini_api_key');
-    } catch {}
-    setApiKeyStatus('Custom Gemini API key removed.');
-    setTimeout(() => setApiKeyStatus(null), 3500);
-  };
 
   const [confirmDeleteRoomId, setConfirmDeleteRoomId] = useState<string | null>(null);
 
@@ -462,59 +414,38 @@ export const PvPQuizArenaPage: React.FC<PvPQuizArenaPageProps> = ({
 
     setCreatingMatch(true);
     try {
-      let activeCustomKey = customApiKey.trim();
-      if (!activeCustomKey) {
-        try {
-          activeCustomKey = (localStorage.getItem('znc_custom_gemini_api_key') || '').trim();
-        } catch {}
-      }
-
       const nonce = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       let questions: QuizQuestion[] = [];
-      let dataSource: string = 'procedural_engine';
-      let aiErrorMsg: string | null = null;
 
-      try {
-        const res = await fetch(getApiUrl('/api/gemini/pvp-quiz-generate'), {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...(activeCustomKey ? { 'x-gemini-api-key': activeCustomKey } : {}),
-          },
-          body: JSON.stringify({
-            subject: subjectLabel,
-            subjects: activeSubjects,
-            topic: topic.trim() || undefined,
-            difficulty,
-            numQuestions: questionCount,
-            nonce,
-            apiKey: activeCustomKey || undefined,
-          }),
-        });
+      const res = await fetch(getApiUrl('/api/gemini/pvp-quiz-generate'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          subject: subjectLabel,
+          subjects: activeSubjects,
+          topic: topic.trim() || undefined,
+          difficulty,
+          numQuestions: questionCount,
+          nonce,
+        }),
+      });
 
-        const contentType = res.headers.get('content-type') || '';
-        if (res.ok && contentType.includes('application/json')) {
-          const data = await res.json();
-          questions = data.questions || [];
-          dataSource = data.source || 'procedural_engine';
-          aiErrorMsg = data.aiError || null;
-        }
-      } catch (fetchErr) {
-        console.warn('PvP endpoint unavailable, using local STEM fallback:', fetchErr);
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        throw new Error('AI server endpoint is unreachable. Please verify backend deployment and GEMINI_API_KEY configuration.');
       }
 
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+
+      questions = data.questions || [];
       if (questions.length === 0) {
-        questions = generateClientPvPFallback(activeSubjects, questionCount, difficulty);
-        dataSource = 'procedural_engine';
+        throw new Error('No questions returned by Gemini AI.');
       }
 
-      if (aiErrorMsg && activeCustomKey) {
-        showToast(`Gemini API key notice (${aiErrorMsg}). Loaded ${questions.length} backup STEM/ICT questions.`);
-      } else if (dataSource === 'gemini_ai') {
-        showToast(`Live Gemini AI generated ${questions.length} fresh ${subjectLabel} questions!`);
-      } else {
-        showToast(`Loaded ${questions.length} fresh ${subjectLabel} competition questions!`);
-      }
+      showToast(`Live Gemini AI generated ${questions.length} fresh ${subjectLabel} questions!`);
 
       const matchId = `pvp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const roomCode = `ZNC-${Math.floor(1000 + Math.random() * 9000)}`;
@@ -559,7 +490,7 @@ export const PvPQuizArenaPage: React.FC<PvPQuizArenaPageProps> = ({
         invitedUserId: invitedUser?.userId,
         invitedUserName: invitedUser?.fullName,
         questions,
-        questionSource: dataSource === 'gemini_ai' ? 'gemini_ai' : 'procedural_engine',
+        questionSource: data?.source === 'gemini_ai' ? 'gemini_ai' : 'procedural_engine',
         playerStates: {
           [userProfile.userId]: hostState,
         },
@@ -952,19 +883,6 @@ export const PvPQuizArenaPage: React.FC<PvPQuizArenaPageProps> = ({
                 ))}
               </select>
             )}
-            <button
-              type="button"
-              onClick={() => setShowApiKeyPanel((prev) => !prev)}
-              className={`min-h-[42px] inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all whitespace-nowrap border ${
-                customApiKey
-                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-500 shadow-xs'
-                  : 'bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 dark:hover:bg-amber-950/60 text-amber-900 dark:text-amber-300 border-amber-300 dark:border-amber-700'
-              }`}
-            >
-              <KeyRound className="w-4 h-4 shrink-0" />
-              <span>{customApiKey ? 'AI Key Active' : 'Insert API Key'}</span>
-            </button>
-
             <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-800 p-1 rounded-xl">
               <button
                 type="button"
@@ -993,65 +911,6 @@ export const PvPQuizArenaPage: React.FC<PvPQuizArenaPageProps> = ({
             </div>
           </div>
         </div>
-
-        {/* Expandable Insert Gemini API Key Configuration Panel */}
-        {showApiKeyPanel && (
-          <div className="mt-4 rounded-2xl border border-amber-200 dark:border-amber-800/60 bg-amber-50/70 dark:bg-amber-950/25 p-4 animate-in fade-in duration-150">
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-              <div>
-                <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
-                  <KeyRound className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-                  <span>Gemini AI API Key for Real-Time PvP Question Generation</span>
-                </h3>
-                <p className="text-[11px] text-slate-600 dark:text-slate-400 mt-0.5">
-                  Paste your Google Gemini API key (e.g. AIza...) so Gemini generates 50 brand-new real-time questions every duel. Stored locally in your browser.
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 flex-1 max-w-xl">
-                <div className="relative flex-1 min-w-[200px]">
-                  <input
-                    type={showApiKeyText ? 'text' : 'password'}
-                    value={apiKeyDraft}
-                    onChange={(e) => setApiKeyDraft(e.target.value)}
-                    placeholder="Paste Gemini API key (AIza...)"
-                    className="w-full min-h-[40px] rounded-xl border border-amber-300 dark:border-amber-700 bg-white dark:bg-slate-900 py-2 pl-3 pr-9 text-xs text-slate-800 dark:text-slate-100 font-mono focus:outline-none focus:ring-2 focus:ring-amber-400"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowApiKeyText((v) => !v)}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
-                    title={showApiKeyText ? 'Hide Key' : 'Show Key'}
-                  >
-                    {showApiKeyText ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleSaveApiKey}
-                  className="min-h-[40px] rounded-xl bg-blue-900 hover:bg-blue-950 text-white px-4 py-2 text-xs font-bold transition-colors"
-                >
-                  Save Key
-                </button>
-                {customApiKey && (
-                  <button
-                    type="button"
-                    onClick={handleClearApiKey}
-                    className="min-h-[40px] rounded-xl border border-rose-200 dark:border-rose-800 bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-950/40 text-rose-700 dark:text-rose-300 px-3 py-2 text-xs font-semibold flex items-center gap-1 transition-colors"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Clear</span>
-                  </button>
-                )}
-              </div>
-            </div>
-            {apiKeyStatus && (
-              <p className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400 mt-2 flex items-center gap-1.5">
-                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                <span>{apiKeyStatus}</span>
-              </p>
-            )}
-          </div>
-        )}
 
         {arenaMessage && (
           <div className="mt-4 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/60 px-4 py-2.5 text-xs font-semibold text-blue-900 dark:text-blue-200 flex items-center justify-between gap-2">
@@ -1618,18 +1477,6 @@ export const PvPQuizArenaPage: React.FC<PvPQuizArenaPageProps> = ({
                       <p className="text-[11px] text-slate-500 dark:text-slate-400">
                         Gemini AI generates unique questions each match
                       </p>
-                      <button
-                        type="button"
-                        onClick={() => setShowApiKeyPanel(true)}
-                        className={`text-[11px] font-bold hover:underline inline-flex items-center gap-1 ${
-                          customApiKey
-                            ? 'text-emerald-700 dark:text-emerald-400'
-                            : 'text-amber-700 dark:text-amber-400'
-                        }`}
-                      >
-                        <KeyRound className="w-3 h-3" />
-                        <span>{customApiKey ? 'Custom AI Key Active' : 'Insert API Key'}</span>
-                      </button>
                     </div>
                   </div>
                 </div>
