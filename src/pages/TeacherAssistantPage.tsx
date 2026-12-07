@@ -18,7 +18,6 @@ import {
 import { AIMarkdownMath } from '../components/common/AIMarkdownMath';
 import { useAuth } from '../context/AuthContext';
 import { getApiUrl } from '../services/apiConfig';
-import { generateClientTeacherAssistantFallback } from '../services/localTutorFallback';
 
 export const TeacherAssistantPage: React.FC = () => {
   const { userProfile, activeRole } = useAuth();
@@ -54,38 +53,31 @@ export const TeacherAssistantPage: React.FC = () => {
     setErrorMsg(null);
 
     try {
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      let activeCustomKey = '';
-      try {
-        activeCustomKey = (localStorage.getItem('znc_custom_gemini_api_key') || '').trim();
-      } catch {}
-      if (activeCustomKey) {
-        headers['x-gemini-api-key'] = activeCustomKey;
-      }
-
       const response = await fetch(getApiUrl('/api/gemini/teacher-assistant'), {
         method: 'POST',
-        headers,
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           taskType,
           subject,
           gradeLevel,
           topic,
           additionalNotes,
-          apiKey: activeCustomKey || undefined,
         }),
       });
 
       const contentType = response.headers.get('content-type') || '';
-      if (!response.ok || !contentType.includes('application/json')) {
-        throw new Error('BACKEND_UNAVAILABLE');
+      if (!contentType.includes('application/json')) {
+        throw new Error('AI server endpoint is unreachable. Please verify the backend API deployment and GEMINI_API_KEY configuration.');
       }
 
       const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data?.error || `HTTP ${response.status}`);
+      }
+
       setGeneratedOutput(data.content || 'Unable to generate curriculum content.');
     } catch (e: any) {
-      console.warn('Teacher Assistant fallback activated:', e?.message || e);
-      setGeneratedOutput(generateClientTeacherAssistantFallback(taskType, subject, gradeLevel, topic));
+      setErrorMsg(e?.message || 'Unable to generate curriculum content right now.');
     } finally {
       setLoading(false);
     }
