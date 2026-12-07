@@ -43,6 +43,72 @@ import {
   resolveDayControlForDate,
 } from '../utils/attendanceUtils';
 
+const parseLocalDate = (dateStr: string): Date => {
+  const [y, m, d] = (dateStr || '').split('-').map(Number);
+  if (!y || !m || !d) return new Date();
+  return new Date(y, m - 1, d);
+};
+
+const formatLocalDateISO = (d: Date): string => {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+};
+
+const shiftLocalDate = (dateStr: string, deltaDays: number): string => {
+  const base = parseLocalDate(dateStr);
+  const next = new Date(base.getFullYear(), base.getMonth(), base.getDate() + deltaDays);
+  return formatLocalDateISO(next);
+};
+
+interface WeekDayInfo {
+  dateStr: string;
+  dayShort: string;
+  dateShort: string;
+  dayNum: string;
+}
+
+const getWeekDaysForDate = (dateStr: string): WeekDayInfo[] => {
+  const base = parseLocalDate(dateStr);
+  const jsDay = base.getDay(); // 0 = Sun, 1 = Mon ... 6 = Sat
+  const diffToMonday = jsDay === 0 ? -6 : 1 - jsDay;
+  const monday = new Date(base.getFullYear(), base.getMonth(), base.getDate() + diffToMonday);
+  return Array.from({ length: 7 }, (_, i) => {
+    const dt = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i);
+    return {
+      dateStr: formatLocalDateISO(dt),
+      dayShort: dt.toLocaleDateString('en-US', { weekday: 'short' }),
+      dateShort: dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }),
+      dayNum: String(dt.getDate()).padStart(2, '0'),
+    };
+  });
+};
+
+const abbreviateClassSubject = (subject: string): string => {
+  const normalized = (subject || '').trim().toLowerCase();
+  if (!normalized) return 'CLS';
+  if (normalized === 'general daily roll-call' || normalized === 'daily roll-call') return 'DAY';
+  if (normalized.includes('combined math') || normalized === 'mathematics' || normalized === 'maths') return 'CM';
+  if (normalized.includes('physics')) return 'PHY';
+  if (normalized.includes('chemistry')) return 'CHE';
+  if (normalized.includes('biology') || normalized === 'bio') return 'BIO';
+  if (normalized.includes('ict') || normalized.includes('information & communication')) return 'ICT';
+  if (normalized.includes('english')) return 'ENG';
+  const words = subject
+    .replace(/[^a-zA-Z0-9\s]/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (words.length >= 2) {
+    return words
+      .slice(0, 3)
+      .map((w) => w[0].toUpperCase())
+      .join('');
+  }
+  return (words[0] || 'CLS').slice(0, 3).toUpperCase();
+};
+
 export const AttendancePage: React.FC = () => {
   const { activeRole, userProfile } = useAuth();
   const { batches, activeBatchId, activeBatch, setActiveBatchId, isBatchLocked, getBatchName, resolveWriteBatchId } = useBatch();
@@ -50,8 +116,8 @@ export const AttendancePage: React.FC = () => {
   const writeBatchId = resolveWriteBatchId(activeBatchId);
   const writeBatchName = getBatchName(writeBatchId);
   const [selectedClassId, setSelectedClassId] = useState('');
-  const [selectedDate, setSelectedDate] = useState(() => new Date().toISOString().split('T')[0]);
-  const [exportMonth, setExportMonth] = useState(() => new Date().toISOString().slice(0, 7));
+  const [selectedDate, setSelectedDate] = useState(() => formatLocalDateISO(new Date()));
+  const [exportWeekDate, setExportWeekDate] = useState(() => formatLocalDateISO(new Date()));
   const [selectedSessionId, setSelectedSessionId] = useState<string>('daily');
   const [allAttendanceRecords, setAllAttendanceRecords] = useState<AttendanceRecord[]>([]);
   const [dayControlsMap, setDayControlsMap] = useState<Record<string, AttendanceDayControl>>({});
@@ -277,10 +343,10 @@ export const AttendancePage: React.FC = () => {
     }
   }, [selectedClassId, selectedDate, selectedSessionId, activeBatchId, attendanceRecords, students]);
 
-  // Keep the 1-month PDF selector synced when changing session date to a different month
+  // Keep the 1-week PDF selector synced when changing session date
   useEffect(() => {
-    if (selectedDate && selectedDate.length >= 7) {
-      setExportMonth(selectedDate.slice(0, 7));
+    if (selectedDate && /^\d{4}-\d{2}-\d{2}$/.test(selectedDate)) {
+      setExportWeekDate(selectedDate);
     }
   }, [selectedDate]);
 
@@ -871,22 +937,30 @@ export const AttendancePage: React.FC = () => {
     }
   };
 
-  // Export Monthly Attendance Summary PDF for Internal Staff (Filters out all watermarks)
-  const handleExportMonthlySummaryPDF = () => {
+  // Compute active 7-day export week boundaries (Monday to Sunday)
+  const exportWeekDays = useMemo(() => getWeekDaysForDate(exportWeekDate || selectedDate), [exportWeekDate, selectedDate]);
+  const exportWeekStart = exportWeekDays[0]?.dateStr || selectedDate;
+  const exportWeekEnd = exportWeekDays[6]?.dateStr || selectedDate;
+
+  // Export Weekly Attendance Summary PDF for Internal Staff (Filters out all watermarks)
+  const handleExportWeeklySummaryPDF = () => {
     try {
       const doc = new jsPDF();
-      const currentYearMonth = selectedDate.substring(0, 7); // e.g. "2026-11"
-      const monthDateObj = new Date(`${currentYearMonth}-01T00:00:00`);
-      const monthName = monthDateObj.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+      const targetAnchor = exportWeekDate || selectedDate;
+      const weekDays = getWeekDaysForDate(targetAnchor);
+      const weekStart = weekDays[0].dateStr;
+      const weekEnd = weekDays[6].dateStr;
+      const weekRangeLabel = `${weekDays[0].dateShort} – ${weekDays[6].dateShort} (${weekStart} to ${weekEnd})`;
 
-      // Filter attendance records belonging to this month and class (within active batch)
-      const monthRecords = attendanceRecords.filter((r) => {
+      // Filter attendance records belonging strictly to this 7-day week & cohort (within active batch & ON days)
+      const weekRecords = attendanceRecords.filter((r) => {
+        if (!r.date || r.date < weekStart || r.date > weekEnd) return false;
         const matchesClass = !r.classId || !selectedClassId || r.classId === selectedClassId || r.classId === 'general';
-        const matchesMonth = r.date ? r.date.startsWith(currentYearMonth) : true;
-        return matchesClass && matchesMonth;
+        if (!matchesClass) return false;
+        return isAttendanceRecordActive(r, dayControlsMap, undefined, activeBatchId);
       });
 
-      const totalRecordedSessions = Math.max(monthRecords.length, 1);
+      const totalRecordedSessions = Math.max(weekRecords.length, 1);
 
       // Clean Official Internal Header - No Watermark
       doc.setFont('helvetica', 'bold');
@@ -897,7 +971,7 @@ export const AttendancePage: React.FC = () => {
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(9);
       doc.setTextColor(71, 85, 105);
-      doc.text('MONTHLY ATTENDANCE AUDIT SUMMARY — INTERNAL FACULTY & ADMIN REPORT', 20, 26);
+      doc.text('WEEKLY ATTENDANCE AUDIT SUMMARY — INTERNAL FACULTY & ADMIN REPORT', 20, 26);
       doc.text('Faculty Workspace Report • Staff Confidential Document', 20, 31);
 
       // Internal staff audit banner
@@ -906,20 +980,20 @@ export const AttendancePage: React.FC = () => {
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8.5);
       doc.setTextColor(67, 56, 202);
-      doc.text('INTERNAL STAFF AUDIT ONLY • UNWATERMARKED FACULTY SUMMARY', 24, 41);
+      doc.text('INTERNAL STAFF AUDIT ONLY • UNWATERMARKED WEEKLY FACULTY SUMMARY', 24, 41);
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(8);
       doc.setTextColor(79, 70, 229);
-      doc.text(`Official record for academic term evaluations • Generated on ${new Date().toLocaleDateString()}`, 24, 46);
+      doc.text(`Official weekly record for academic evaluations • Generated on ${new Date().toLocaleDateString()}`, 24, 46);
 
       // Metadata summary
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(9.5);
       doc.setTextColor(15, 23, 42);
-      doc.text(`Evaluation Period: ${monthName}`, 20, 56);
+      doc.text(`Evaluation Week: ${weekRangeLabel}`, 20, 56);
       doc.text(`Target Batch: ${activeBatchName}`, 20, 62);
-      doc.text(`Sessions Evaluated: ${totalRecordedSessions}`, 115, 56);
-      doc.text(`Supervisor: ZNC Science Project management`, 115, 62);
+      doc.text(`Sessions Evaluated: ${weekRecords.length > 0 ? totalRecordedSessions : 0}`, 130, 56);
+      doc.text(`Supervisor: ZNC Science Project management`, 130, 62);
 
       // Table Header
       let y = 72;
@@ -939,29 +1013,34 @@ export const AttendancePage: React.FC = () => {
 
       let scholarsBelow75 = 0;
       let totalCohortRateSum = 0;
+      let scholarsWithLogs = 0;
 
       students.forEach((st) => {
         let pCount = 0;
         let lCount = 0;
         let aCount = 0;
 
-        monthRecords.forEach((rec) => {
-          const status = rec.records?.[st.id];
-          if (status === 'present') pCount++;
+        weekRecords.forEach((rec) => {
+          const validMap = getValidAttendanceRecordsMap(rec);
+          const status = validMap[st.id];
+          if (status === 'present' || status === 'excused') pCount++;
           else if (status === 'late') lCount++;
           else if (status === 'absent') aCount++;
         });
 
-        const hasSessions = pCount + lCount + aCount > 0;
         const effectiveSessions = pCount + lCount + aCount;
+        const hasSessions = effectiveSessions > 0;
         const rate = hasSessions
           ? Math.round(((pCount + lCount * 0.5) / effectiveSessions) * 100)
           : 0;
 
-        totalCohortRateSum += rate;
-        if (hasSessions && rate < 75) scholarsBelow75++;
+        if (hasSessions) {
+          scholarsWithLogs++;
+          totalCohortRateSum += rate;
+          if (rate < 75) scholarsBelow75++;
+        }
 
-        const indexNo = st.indexNumber || `—`;
+        const indexNo = st.indexNumber || '—';
 
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(8.5);
@@ -1009,7 +1088,7 @@ export const AttendancePage: React.FC = () => {
         }
       });
 
-      const avgCohortRate = students.length > 0 ? Math.round(totalCohortRateSum / students.length) : 0;
+      const avgCohortRate = scholarsWithLogs > 0 ? Math.round(totalCohortRateSum / scholarsWithLogs) : 0;
 
       // Bottom Cohort Audit Summary
       doc.setDrawColor(226, 232, 240);
@@ -1018,7 +1097,7 @@ export const AttendancePage: React.FC = () => {
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(8.5);
       doc.setTextColor(15, 23, 42);
-      doc.text(`Cohort Monthly Average: ${avgCohortRate}%`, 20, y + 11);
+      doc.text(`Cohort Weekly Average: ${avgCohortRate}%`, 20, y + 11);
       doc.text(`Total Enrolled: ${students.length}`, 85, y + 11);
       doc.text(`Scholars Below Threshold (<75%): ${scholarsBelow75}`, 130, y + 11);
 
@@ -1028,32 +1107,26 @@ export const AttendancePage: React.FC = () => {
       doc.text('CONFIDENTIAL: Prepared exclusively by Zahira College Mawanella Science Project EM for Internal Staff Records.', 20, y + 18);
 
       // Notice: No watermark added anywhere in the document!
-      doc.save(`Zahira_College_Monthly_Attendance_Summary_InternalStaff_${currentYearMonth}.pdf`);
+      doc.save(`Zahira_College_Weekly_Attendance_Summary_InternalStaff_${weekStart}_to_${weekEnd}.pdf`);
     } catch (e) {
-      console.error('Monthly PDF generation error:', e);
+      console.error('Weekly PDF generation error:', e);
     }
   };
 
-  // Generate Single-PDF Complete 1-Month Daily Matrix Attendance Register (Landscape A4)
-  const generateFullMonthAttendanceDoc = (targetYearMonth: string): jsPDF => {
-    const safeYearMonth = /^\d{4}-\d{2}$/.test(targetYearMonth)
-      ? targetYearMonth
-      : selectedDate.slice(0, 7);
-    const [yrStr, moStr] = safeYearMonth.split('-');
-    const yearNum = Number(yrStr);
-    const monthNum = Number(moStr);
-    const daysInMonth = new Date(yearNum, monthNum, 0).getDate();
-    const monthLabel = new Date(yearNum, monthNum - 1, 1).toLocaleDateString('en-US', {
-      month: 'long',
-      year: 'numeric',
-    });
+  // Generate Single-PDF Complete 1-Week Attendance Register with per-day columns for classes occurring on each day (Landscape A4)
+  const generateWeeklyAttendanceDoc = (targetDateStr: string): jsPDF => {
+    const safeAnchor = /^\d{4}-\d{2}-\d{2}$/.test(targetDateStr) ? targetDateStr : selectedDate;
+    const weekDays = getWeekDaysForDate(safeAnchor);
+    const weekStart = weekDays[0].dateStr;
+    const weekEnd = weekDays[6].dateStr;
+    const weekLabel = `${weekDays[0].dateShort} – ${weekDays[6].dateShort} (${weekStart} to ${weekEnd})`;
 
     const activeClass = classes.find((c) => c.id === selectedClassId);
     const cohortLabel = activeClass ? `${activeClass.name} (${activeClass.grade})` : activeBatchName;
 
-    // Filter strictly active (ON day) records in the target month & batch
-    const monthActiveRecords = attendanceRecords.filter((rec) => {
-      if (!rec.date || !rec.date.startsWith(`${safeYearMonth}-`)) return false;
+    // Filter attendance records strictly to this 7-day week & cohort (active ON days)
+    const weekActiveRecords = attendanceRecords.filter((rec) => {
+      if (!rec.date || rec.date < weekStart || rec.date > weekEnd) return false;
       const matchesClass =
         !rec.classId || !selectedClassId || rec.classId === selectedClassId || rec.classId === 'general';
       if (!matchesClass) return false;
@@ -1061,22 +1134,114 @@ export const AttendancePage: React.FC = () => {
     });
 
     const recordsByDate = new Map<string, AttendanceRecord[]>();
-    monthActiveRecords.forEach((rec) => {
+    weekActiveRecords.forEach((rec) => {
       const list = recordsByDate.get(rec.date) || [];
       list.push(rec);
       recordsByDate.set(rec.date, list);
     });
 
-    const dayEnabledFlags: boolean[] = [];
+    interface WeeklyClassColumn {
+      key: string;
+      code: string;
+      subject: string;
+      timeSlot?: string;
+      isPlaceholder?: boolean;
+      record?: AttendanceRecord;
+      inlineRecords?: Record<string, AttendanceStatus>;
+    }
+
+    interface WeeklyDayGroup {
+      day: WeekDayInfo;
+      enabled: boolean;
+      columns: WeeklyClassColumn[];
+    }
+
+    const legendEntries = new Map<string, string>();
+    let totalClassSessionsInWeek = 0;
     let activeDaysWithLogs = 0;
-    for (let day = 1; day <= daysInMonth; day++) {
-      const dateStr = `${safeYearMonth}-${String(day).padStart(2, '0')}`;
-      const enabled = isAttendanceDateEnabled(dateStr, dayControlsMap, activeBatchId);
-      dayEnabledFlags.push(enabled);
-      if (enabled && (recordsByDate.get(dateStr)?.length || 0) > 0) {
+
+    const dayGroups: WeeklyDayGroup[] = weekDays.map((day) => {
+      const enabled = isAttendanceDateEnabled(day.dateStr, dayControlsMap, activeBatchId);
+      const dayRecs = enabled ? recordsByDate.get(day.dateStr) || [] : [];
+      if (enabled && dayRecs.length > 0) {
         activeDaysWithLogs++;
       }
-    }
+
+      const dayClasses = getClassesForDate(day.dateStr);
+      const usedCodesToday = new Map<string, number>();
+      const matchedRecordIds = new Set<string>();
+      const cols: WeeklyClassColumn[] = [];
+
+      const allocateCode = (subject: string): string => {
+        const base = abbreviateClassSubject(subject);
+        const count = (usedCodesToday.get(base) || 0) + 1;
+        usedCodesToday.set(base, count);
+        const code = count === 1 ? base : `${base.slice(0, 2)}${count}`;
+        if (!legendEntries.has(base)) {
+          legendEntries.set(base, subject);
+        }
+        return code;
+      };
+
+      // 1. Add one column per class occurring created/scheduled for this day
+      dayClasses.forEach((cls) => {
+        const expectedRecId = buildAttendanceRecordId(
+          day.dateStr,
+          selectedClassId || 'general',
+          cls.id,
+          activeBatchId
+        );
+        const matchedRec = dayRecs.find(
+          (r) => r.id === expectedRecId || r.sessionId === cls.id
+        );
+        if (matchedRec) {
+          matchedRecordIds.add(matchedRec.id);
+        }
+        const code = allocateCode(cls.subject || 'Class');
+        cols.push({
+          key: `${day.dateStr}_${cls.id}`,
+          code,
+          subject: cls.subject || 'Class',
+          timeSlot: cls.timeSlot,
+          record: matchedRec,
+          inlineRecords: cls.attendanceRecords,
+        });
+        totalClassSessionsInWeek++;
+      });
+
+      // 2. Include any saved General Daily Roll-Call or other saved session logs on this day not already represented
+      dayRecs.forEach((rec) => {
+        if (matchedRecordIds.has(rec.id)) return;
+        const validMap = getValidAttendanceRecordsMap(rec);
+        if (Object.keys(validMap).length === 0) return;
+
+        const isDaily = !rec.sessionId || rec.sessionId === 'daily';
+        const subj = isDaily ? 'General Daily Roll-Call' : rec.sessionSubject || 'Extra Session';
+        const code = allocateCode(subj);
+        cols.push({
+          key: `${day.dateStr}_${rec.id}`,
+          code,
+          subject: subj,
+          timeSlot: rec.timeSlot,
+          record: rec,
+        });
+        totalClassSessionsInWeek++;
+      });
+
+      // 3. If no classes occurred and no logs exist on this day (e.g., weekend), keep 1 clean placeholder column
+      if (cols.length === 0) {
+        cols.push({
+          key: `${day.dateStr}_none`,
+          code: '—',
+          subject: 'No Classes',
+          isPlaceholder: true,
+        });
+      }
+
+      return { day, enabled, columns: cols };
+    });
+
+    const totalSubCols = dayGroups.reduce((sum, g) => sum + g.columns.length, 0);
 
     const doc = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
     const pageWidth = 297;
@@ -1084,26 +1249,35 @@ export const AttendancePage: React.FC = () => {
     const usableWidth = pageWidth - marginX * 2; // 277mm
 
     const colNumW = 7;
-    const colIndexW = 20;
-    const colNameW = 46;
-    const colStreamW = 13;
-    const colSumPW = 9;
-    const colSumLW = 9;
-    const colSumAW = 9;
-    const colRateW = 14;
-    const fixedWidth = colNumW + colIndexW + colNameW + colStreamW + colSumPW + colSumLW + colSumAW + colRateW; // 127mm
-    const daysTotalWidth = usableWidth - fixedWidth; // 150mm
-    const dayColW = daysTotalWidth / daysInMonth;
+    const colIndexW = 19;
+    const colNameW = 42;
+    const colStreamW = 11;
+    const colSumPW = 8.5;
+    const colSumLW = 8.5;
+    const colSumAW = 8.5;
+    const colRateW = 12.5;
+    const fixedWidth = colNumW + colIndexW + colNameW + colStreamW + colSumPW + colSumLW + colSumAW + colRateW; // 117mm
+    const daysTotalWidth = usableWidth - fixedWidth; // 160mm
+    const subColW = daysTotalWidth / Math.max(totalSubCols, 1);
+
+    const classKeyItems = Array.from(legendEntries.entries()).map(([code, full]) => `${code} = ${full}`);
+    const classKeyText =
+      classKeyItems.length > 0
+        ? `Class Columns Key: ${classKeyItems.join('   •   ')}`
+        : 'Class Columns Key: No scheduled class sessions found in this week';
+    const classKeyLines = doc.splitTextToSize(classKeyText, usableWidth) as string[];
+    const limitedKeyLines = classKeyLines.slice(0, 2);
+    const firstPageTableY = 42 + limitedKeyLines.length * 3.6;
 
     const drawHeader = (isContinuation: boolean) => {
       doc.setFillColor(15, 23, 42);
       doc.rect(marginX, 10, usableWidth, isContinuation ? 13 : 20, 'F');
 
       doc.setFont('helvetica', 'bold');
-      doc.setFontSize(isContinuation ? 11 : 14);
+      doc.setFontSize(isContinuation ? 11 : 13.5);
       doc.setTextColor(255, 255, 255);
       doc.text(
-        `ZAHIRA COLLEGE MAWANELLA SCIENCE PROJECT EM • 1-MONTH ATTENDANCE REGISTER`,
+        `ZAHIRA COLLEGE MAWANELLA SCIENCE PROJECT EM • WEEKLY ATTENDANCE REGISTER`,
         marginX + 4,
         isContinuation ? 18 : 17.5
       );
@@ -1113,7 +1287,7 @@ export const AttendancePage: React.FC = () => {
         doc.setFontSize(8.5);
         doc.setTextColor(203, 213, 225);
         doc.text(
-          `Month: ${monthLabel}   |   Batch: ${activeBatchName}   |   Cohort: ${cohortLabel}   |   Enrolled Scholars: ${students.length}`,
+          `Week: ${weekLabel}   |   Batch: ${activeBatchName}   |   Cohort: ${cohortLabel}   |   Scholars: ${students.length}`,
           marginX + 4,
           24.5
         );
@@ -1122,86 +1296,135 @@ export const AttendancePage: React.FC = () => {
         doc.setFontSize(7.5);
         doc.setTextColor(71, 85, 105);
         doc.text(
-          `Active Days Logged: ${activeDaysWithLogs} day(s)   •   Saved Sessions: ${monthActiveRecords.length}   •   Generated: ${new Date().toLocaleString()}`,
+          `Active Days Logged: ${activeDaysWithLogs}/7   •   Classes in Week: ${totalClassSessionsInWeek}   •   Saved Logs: ${weekActiveRecords.length}   •   Generated: ${new Date().toLocaleString()}`,
           marginX,
-          35.5
+          35
         );
 
         doc.setFont('helvetica', 'bold');
         doc.setTextColor(30, 41, 59);
         doc.text(
-          'Legend:  P = Present   L = Late   A = Absent   E = Excused   M = Mixed Sessions   - = No Session   X = Day OFF',
+          'Legend:  P = Present   L = Late   A = Absent   E = Excused   - = Not Marked   X = Day OFF',
           marginX,
-          40.5
+          39.5
         );
+
+        doc.setFont('helvetica', 'normal');
+        doc.setFontSize(7);
+        doc.setTextColor(51, 65, 85);
+        limitedKeyLines.forEach((line, i) => {
+          doc.text(line, marginX, 43.8 + i * 3.5);
+        });
       }
     };
 
     const drawTableHeader = (yPos: number): number => {
-      const hdrH = 7.5;
+      const hdrRow1H = 6;
+      const hdrRow2H = 6.2;
+      const totalHdrH = hdrRow1H + hdrRow2H;
+
+      // Top header background
       doc.setFillColor(226, 232, 240);
-      doc.rect(marginX, yPos, usableWidth, hdrH, 'F');
+      doc.rect(marginX, yPos, usableWidth, totalHdrH, 'F');
       doc.setDrawColor(148, 163, 184);
-      doc.rect(marginX, yPos, usableWidth, hdrH);
+      doc.rect(marginX, yPos, usableWidth, totalHdrH);
 
       doc.setFont('helvetica', 'bold');
       doc.setFontSize(7);
       doc.setTextColor(30, 41, 59);
 
       let x = marginX;
-      doc.text('#', x + 2, yPos + 5);
+      doc.text('#', x + 2, yPos + 7.5);
       x += colNumW;
-      doc.line(x, yPos, x, yPos + hdrH);
+      doc.line(x, yPos, x, yPos + totalHdrH);
 
-      doc.text('INDEX', x + 2, yPos + 5);
+      doc.text('INDEX', x + 1.5, yPos + 7.5);
       x += colIndexW;
-      doc.line(x, yPos, x, yPos + hdrH);
+      doc.line(x, yPos, x, yPos + totalHdrH);
 
-      doc.text('STUDENT NAME', x + 2, yPos + 5);
+      doc.text('STUDENT NAME', x + 2, yPos + 7.5);
       x += colNameW;
-      doc.line(x, yPos, x, yPos + hdrH);
+      doc.line(x, yPos, x, yPos + totalHdrH);
 
-      doc.text('STRM', x + 2, yPos + 5);
+      doc.text('STRM', x + 1.5, yPos + 7.5);
       x += colStreamW;
-      doc.line(x, yPos, x, yPos + hdrH);
+      doc.line(x, yPos, x, yPos + totalHdrH);
 
-      doc.setFontSize(6.5);
-      for (let d = 1; d <= daysInMonth; d++) {
-        if (!dayEnabledFlags[d - 1]) {
+      const daysStartX = x;
+      const daysEndX = daysStartX + daysTotalWidth;
+      doc.line(daysStartX, yPos + hdrRow1H, daysEndX, yPos + hdrRow1H);
+
+      dayGroups.forEach((group) => {
+        const groupW = group.columns.length * subColW;
+
+        if (!group.enabled) {
           doc.setFillColor(241, 245, 249);
-          doc.rect(x, yPos, dayColW, hdrH, 'F');
+          doc.rect(x, yPos, groupW, totalHdrH, 'F');
         }
-        doc.line(x, yPos, x, yPos + hdrH);
-        doc.setTextColor(dayEnabledFlags[d - 1] ? 30 : 148, dayEnabledFlags[d - 1] ? 41 : 163, dayEnabledFlags[d - 1] ? 59 : 184);
-        doc.text(String(d), x + dayColW / 2, yPos + 5, { align: 'center' });
-        x += dayColW;
-      }
 
+        // Day Group Header (Row 1)
+        doc.setDrawColor(100, 116, 139);
+        doc.line(x, yPos, x, yPos + totalHdrH);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(groupW >= 18 ? 6.5 : 5.5);
+        doc.setTextColor(group.enabled ? 15 : 148, group.enabled ? 23 : 163, group.enabled ? 42 : 184);
+        const dayHeaderText =
+          groupW >= 18
+            ? `${group.day.dayShort} ${group.day.dayNum}`
+            : groupW >= 10
+            ? group.day.dayShort
+            : group.day.dayShort.slice(0, 2);
+        doc.text(dayHeaderText, x + groupW / 2, yPos + 4.2, { align: 'center' });
+
+        // Class Sub-columns (Row 2)
+        let subX = x;
+        const subFontSize = subColW >= 11 ? 6 : subColW >= 7 ? 5.2 : 4.4;
+        group.columns.forEach((col, colIdx) => {
+          if (colIdx > 0) {
+            doc.setDrawColor(148, 163, 184);
+            doc.line(subX, yPos + hdrRow1H, subX, yPos + totalHdrH);
+          }
+          doc.setFont('helvetica', 'bold');
+          doc.setFontSize(subFontSize);
+          doc.setTextColor(
+            !group.enabled || col.isPlaceholder ? 148 : 30,
+            !group.enabled || col.isPlaceholder ? 163 : 64,
+            !group.enabled || col.isPlaceholder ? 184 : 175
+          );
+          doc.text(col.code, subX + subColW / 2, yPos + hdrRow1H + 4.3, { align: 'center' });
+          subX += subColW;
+        });
+
+        x += groupW;
+      });
+
+      // Right summary headers
+      doc.setDrawColor(148, 163, 184);
       doc.setFontSize(7);
       doc.setTextColor(22, 101, 52);
-      doc.line(x, yPos, x, yPos + hdrH);
-      doc.text('P', x + colSumPW / 2, yPos + 5, { align: 'center' });
+      doc.line(x, yPos, x, yPos + totalHdrH);
+      doc.text('P', x + colSumPW / 2, yPos + 7.5, { align: 'center' });
       x += colSumPW;
 
       doc.setTextColor(180, 83, 9);
-      doc.line(x, yPos, x, yPos + hdrH);
-      doc.text('L', x + colSumLW / 2, yPos + 5, { align: 'center' });
+      doc.line(x, yPos, x, yPos + totalHdrH);
+      doc.text('L', x + colSumLW / 2, yPos + 7.5, { align: 'center' });
       x += colSumLW;
 
       doc.setTextColor(185, 28, 28);
-      doc.line(x, yPos, x, yPos + hdrH);
-      doc.text('A', x + colSumAW / 2, yPos + 5, { align: 'center' });
+      doc.line(x, yPos, x, yPos + totalHdrH);
+      doc.text('A', x + colSumAW / 2, yPos + 7.5, { align: 'center' });
       x += colSumAW;
 
       doc.setTextColor(15, 23, 42);
-      doc.line(x, yPos, x, yPos + hdrH);
-      doc.text('RATE', x + colRateW / 2, yPos + 5, { align: 'center' });
+      doc.line(x, yPos, x, yPos + totalHdrH);
+      doc.text('RATE', x + colRateW / 2, yPos + 7.5, { align: 'center' });
 
-      return yPos + hdrH;
+      return yPos + totalHdrH;
     };
 
     drawHeader(false);
-    let y = drawTableHeader(44);
+    let y = drawTableHeader(firstPageTableY);
     const rowH = 5.8;
 
     let cohortTotalPresent = 0;
@@ -1240,14 +1463,14 @@ export const AttendancePage: React.FC = () => {
 
         doc.setFont('helvetica', 'bold');
         doc.setTextColor(30, 58, 138);
-        doc.text((st.indexNumber || '—').slice(0, 12), x + 1.5, y + 4);
+        doc.text((st.indexNumber || '—').slice(0, 11), x + 1.5, y + 4);
         x += colIndexW;
         doc.line(x, y, x, y + rowH);
 
         doc.setFont('helvetica', 'bold');
         doc.setTextColor(15, 23, 42);
         const rawName = st.fullName || 'Student';
-        const displayName = rawName.length > 26 ? `${rawName.slice(0, 25)}…` : rawName;
+        const displayName = rawName.length > 24 ? `${rawName.slice(0, 23)}…` : rawName;
         doc.text(displayName, x + 1.5, y + 4);
         x += colNameW;
         doc.line(x, y, x, y + rowH);
@@ -1256,7 +1479,7 @@ export const AttendancePage: React.FC = () => {
         doc.setFontSize(6.5);
         doc.setTextColor(71, 85, 105);
         const streamShort = st.stream === 'bio' ? 'Bio' : st.stream === 'physical' ? 'Phys' : '—';
-        doc.text(streamShort, x + 2, y + 4);
+        doc.text(streamShort, x + 1.5, y + 4);
         x += colStreamW;
         doc.line(x, y, x, y + rowH);
 
@@ -1266,65 +1489,53 @@ export const AttendancePage: React.FC = () => {
         let eCount = 0;
 
         doc.setFont('helvetica', 'bold');
-        doc.setFontSize(6.5);
+        doc.setFontSize(subColW >= 8 ? 6.5 : 5.8);
 
-        for (let day = 1; day <= daysInMonth; day++) {
-          const dateStr = `${safeYearMonth}-${String(day).padStart(2, '0')}`;
-          const enabled = dayEnabledFlags[day - 1];
-          const recs = enabled ? recordsByDate.get(dateStr) || [] : [];
+        dayGroups.forEach((group) => {
+          group.columns.forEach((col, colIdx) => {
+            let code = '-';
+            let color: [number, number, number] = [148, 163, 184];
 
-          let code = '-';
-          let color: [number, number, number] = [148, 163, 184];
+            if (!group.enabled) {
+              code = 'X';
+              color = [148, 163, 184];
+              doc.setFillColor(241, 245, 249);
+              doc.rect(x, y, subColW, rowH, 'F');
+            } else if (!col.isPlaceholder) {
+              let foundStatus: AttendanceStatus | undefined;
+              if (col.record) {
+                const validMap = getValidAttendanceRecordsMap(col.record);
+                foundStatus = validMap[st.id];
+              } else if (col.inlineRecords) {
+                foundStatus = col.inlineRecords[st.id];
+              }
 
-          if (!enabled) {
-            code = 'X';
-            color = [148, 163, 184];
-            doc.setFillColor(241, 245, 249);
-            doc.rect(x, y, dayColW, rowH, 'F');
-          } else if (recs.length > 0) {
-            const dayStatuses: AttendanceStatus[] = [];
-            recs.forEach((rec) => {
-              const validMap = getValidAttendanceRecordsMap(rec);
-              const found = validMap[st.id];
-              if (found) dayStatuses.push(found);
-            });
-
-            if (dayStatuses.length > 0) {
-              dayStatuses.forEach((s) => {
-                if (s === 'present') pCount++;
-                else if (s === 'late') lCount++;
-                else if (s === 'absent') aCount++;
-                else if (s === 'excused') eCount++;
-              });
-
-              const unique = Array.from(new Set(dayStatuses));
-              if (unique.length === 1) {
-                if (unique[0] === 'present') {
-                  code = 'P';
-                  color = [22, 101, 52];
-                } else if (unique[0] === 'late') {
-                  code = 'L';
-                  color = [180, 83, 9];
-                } else if (unique[0] === 'absent') {
-                  code = 'A';
-                  color = [185, 28, 28];
-                } else {
-                  code = 'E';
-                  color = [29, 78, 216];
-                }
-              } else {
-                code = 'M';
-                color = [109, 40, 217];
+              if (foundStatus === 'present') {
+                pCount++;
+                code = 'P';
+                color = [22, 101, 52];
+              } else if (foundStatus === 'late') {
+                lCount++;
+                code = 'L';
+                color = [180, 83, 9];
+              } else if (foundStatus === 'absent') {
+                aCount++;
+                code = 'A';
+                color = [185, 28, 28];
+              } else if (foundStatus === 'excused') {
+                eCount++;
+                code = 'E';
+                color = [29, 78, 216];
               }
             }
-          }
 
-          doc.setDrawColor(226, 232, 240);
-          doc.line(x, y, x, y + rowH);
-          doc.setTextColor(color[0], color[1], color[2]);
-          doc.text(code, x + dayColW / 2, y + 4, { align: 'center' });
-          x += dayColW;
-        }
+            doc.setDrawColor(colIdx === 0 ? 148 : 226, colIdx === 0 ? 163 : 232, colIdx === 0 ? 184 : 240);
+            doc.line(x, y, x, y + rowH);
+            doc.setTextColor(color[0], color[1], color[2]);
+            doc.text(code, x + subColW / 2, y + 4, { align: 'center' });
+            x += subColW;
+          });
+        });
 
         const totalMarked = pCount + lCount + aCount + eCount;
         const rate =
@@ -1338,13 +1549,14 @@ export const AttendancePage: React.FC = () => {
         cohortTotalMarked += totalMarked;
 
         doc.setFontSize(7);
-        doc.setDrawColor(226, 232, 240);
+        doc.setDrawColor(148, 163, 184);
 
         doc.line(x, y, x, y + rowH);
         doc.setTextColor(22, 101, 52);
         doc.text(String(pCount), x + colSumPW / 2, y + 4, { align: 'center' });
         x += colSumPW;
 
+        doc.setDrawColor(226, 232, 240);
         doc.line(x, y, x, y + rowH);
         doc.setTextColor(180, 83, 9);
         doc.text(String(lCount), x + colSumLW / 2, y + 4, { align: 'center' });
@@ -1370,7 +1582,7 @@ export const AttendancePage: React.FC = () => {
       });
     }
 
-    // Monthly Cohort Summary Footer Strip
+    // Weekly Cohort Summary Footer Strip
     if (y + 14 > 195) {
       doc.addPage('a4', 'landscape');
       drawHeader(true);
@@ -1388,7 +1600,7 @@ export const AttendancePage: React.FC = () => {
     doc.setFontSize(8);
     doc.setTextColor(15, 23, 42);
     doc.text(
-      `MONTHLY SUMMARY (${monthLabel.toUpperCase()}):   Present/Excused Entries: ${cohortTotalPresent}   |   Late: ${cohortTotalLate}   |   Absent: ${cohortTotalAbsent}   |   Cohort Attendance Rate: ${overallRate}`,
+      `WEEKLY SUMMARY (${weekStart} TO ${weekEnd}):   Present/Excused Entries: ${cohortTotalPresent}   |   Late: ${cohortTotalLate}   |   Absent: ${cohortTotalAbsent}   |   Cohort Attendance Rate: ${overallRate}`,
       marginX + 4,
       y + 9
     );
@@ -1400,7 +1612,7 @@ export const AttendancePage: React.FC = () => {
       doc.setFontSize(7.5);
       doc.setTextColor(100, 116, 139);
       doc.text(
-        `Certified by Zahira College Mawanella Science Project EM • Single-Month Complete Attendance PDF`,
+        `Certified by Zahira College Mawanella Science Project EM • Weekly Class-by-Class Attendance PDF`,
         marginX,
         203
       );
@@ -1410,37 +1622,43 @@ export const AttendancePage: React.FC = () => {
     return doc;
   };
 
-  // Download Single-PDF 1-Month Attendance Register
-  const handleExportFullMonthPDF = () => {
+  // Download Single-PDF 1-Week Attendance Register
+  const handleExportWeeklyPDF = () => {
     try {
-      const targetMonth = exportMonth || selectedDate.slice(0, 7);
-      const doc = generateFullMonthAttendanceDoc(targetMonth);
-      doc.save(`Zahira_College_Monthly_Attendance_Register_${targetMonth}_${activeBatchId}.pdf`);
-      setStatusNotice(`Exported complete 1-month attendance register PDF for ${targetMonth} (${activeBatchName}).`);
+      const targetAnchor = exportWeekDate || selectedDate;
+      const weekDays = getWeekDaysForDate(targetAnchor);
+      const weekStart = weekDays[0].dateStr;
+      const weekEnd = weekDays[6].dateStr;
+      const doc = generateWeeklyAttendanceDoc(targetAnchor);
+      doc.save(`Zahira_College_Weekly_Attendance_Register_${weekStart}_to_${weekEnd}_${activeBatchId}.pdf`);
+      setStatusNotice(`Exported weekly class-by-class attendance register PDF (${weekStart} to ${weekEnd}) for ${activeBatchName}.`);
       setTimeout(() => setStatusNotice(null), 4000);
     } catch (e) {
-      console.error('Full-month PDF export error:', e);
+      console.error('Weekly PDF export error:', e);
     }
   };
 
-  // Preview Single-PDF 1-Month Attendance Register inside PDFPreviewModal
-  const handlePreviewFullMonthPDF = () => {
+  // Preview Single-PDF 1-Week Attendance Register inside PDFPreviewModal
+  const handlePreviewWeeklyPDF = () => {
     try {
-      const targetMonth = exportMonth || selectedDate.slice(0, 7);
-      const doc = generateFullMonthAttendanceDoc(targetMonth);
+      const targetAnchor = exportWeekDate || selectedDate;
+      const weekDays = getWeekDaysForDate(targetAnchor);
+      const weekStart = weekDays[0].dateStr;
+      const weekEnd = weekDays[6].dateStr;
+      const doc = generateWeeklyAttendanceDoc(targetAnchor);
       const blob = doc.output('blob');
       const blobUrl = URL.createObjectURL(blob);
       setPreviewData({
-        title: `Complete 1-Month Attendance Register (${targetMonth})`,
+        title: `Weekly Class-by-Class Attendance Register (${weekStart} – ${weekEnd})`,
         subtitle: `Zahira College Mawanella Science Project EM • ${activeBatchName}`,
-        category: 'Monthly Attendance PDF',
-        filename: `Zahira_College_Monthly_Attendance_Register_${targetMonth}_${activeBatchId}.pdf`,
+        category: 'Weekly Attendance PDF',
+        filename: `Zahira_College_Weekly_Attendance_Register_${weekStart}_to_${weekEnd}_${activeBatchId}.pdf`,
         blobUrl,
         blob,
       });
       setIsPreviewOpen(true);
     } catch (e) {
-      console.error('Full-month PDF preview error:', e);
+      console.error('Weekly PDF preview error:', e);
     }
   };
 
@@ -1559,21 +1777,21 @@ export const AttendancePage: React.FC = () => {
           </button>
 
           <button
-            onClick={handleExportFullMonthPDF}
+            onClick={handleExportWeeklyPDF}
             className="inline-flex items-center gap-1.5 rounded-xl border border-purple-200 bg-purple-50 hover:bg-purple-100 px-3.5 py-2 text-xs font-bold text-purple-900 transition-colors shadow-2xs"
-            title="Download full 1-month daily attendance matrix in a single landscape PDF"
+            title="Download full 1-week class-by-class attendance matrix in a single landscape PDF"
           >
             <Download className="w-3.5 h-3.5 text-purple-700" />
-            <span>1-Month PDF Register</span>
+            <span>Weekly PDF Register</span>
           </button>
 
           <button
-            onClick={handleExportMonthlySummaryPDF}
+            onClick={handleExportWeeklySummaryPDF}
             className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100 px-3.5 py-2 text-xs font-bold text-indigo-900 transition-colors shadow-2xs"
-            title="Generate Monthly Attendance Summary PDF for Internal Staff (Unwatermarked)"
+            title="Generate Weekly Attendance Summary PDF for Internal Staff (Unwatermarked)"
           >
             <FileText className="w-3.5 h-3.5 text-indigo-600" />
-            <span>Monthly Staff PDF</span>
+            <span>Weekly Staff PDF</span>
           </button>
 
           <button
@@ -1964,48 +2182,66 @@ export const AttendancePage: React.FC = () => {
           </div>
         )}
 
-        {/* Single-PDF Complete 1-Month Attendance Export Strip (Right alongside Attendance Marking) */}
-        <div className="rounded-xl border border-indigo-200 dark:border-indigo-900/50 bg-indigo-50/50 dark:bg-indigo-950/20 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        {/* Single-PDF Complete 1-Week Attendance Export Strip (Per-day columns for classes occurring each day) */}
+        <div className="rounded-xl border border-indigo-200 dark:border-indigo-900/50 bg-indigo-50/50 dark:bg-indigo-950/20 px-3.5 py-2.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div className="p-1.5 rounded-lg bg-indigo-600 text-white shrink-0">
               <FileText className="w-3.5 h-3.5" />
             </div>
             <div>
               <p className="font-bold text-slate-900 dark:text-slate-100 text-xs">
-                Export Entire Month Attendance in a Single PDF
+                Export Weekly Attendance in a Single PDF ({exportWeekDays[0]?.dateShort} – {exportWeekDays[6]?.dateShort})
               </p>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Includes all enrolled scholars &amp; every day (1–31) of the chosen month for <strong className="text-slate-700 dark:text-slate-200">{activeBatchName}</strong>
+                Includes all enrolled scholars for 1 week ({exportWeekStart} to {exportWeekEnd}) with separate columns per class occurring each day for <strong className="text-slate-700 dark:text-slate-200">{activeBatchName}</strong>
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <label className="text-[10px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
-              Month:
+              Week of:
             </label>
+            <button
+              type="button"
+              onClick={() => setExportWeekDate(shiftLocalDate(exportWeekDate || selectedDate, -7))}
+              aria-label="Previous week"
+              title="Previous Week"
+              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 px-2 py-1.5 text-xs font-bold text-slate-700 dark:text-slate-200"
+            >
+              ‹
+            </button>
             <input
-              type="month"
-              value={exportMonth}
-              onChange={(e) => setExportMonth(e.target.value)}
-              aria-label="Select month for single-PDF attendance export"
+              type="date"
+              value={exportWeekDate}
+              onChange={(e) => setExportWeekDate(e.target.value)}
+              aria-label="Select any date within the week for weekly PDF export"
               className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 px-2.5 py-1.5 text-xs font-bold text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/25"
             />
             <button
               type="button"
-              onClick={handlePreviewFullMonthPDF}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 dark:border-indigo-700 bg-white dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-slate-700 px-3 py-1.5 text-xs font-bold text-indigo-800 dark:text-indigo-200 transition-colors shadow-2xs"
+              onClick={() => setExportWeekDate(shiftLocalDate(exportWeekDate || selectedDate, 7))}
+              aria-label="Next week"
+              title="Next Week"
+              className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 px-2 py-1.5 text-xs font-bold text-slate-700 dark:text-slate-200"
             >
-              <Eye className="w-3.5 h-3.5" />
-              <span>Preview Month PDF</span>
+              ›
             </button>
             <button
               type="button"
-              onClick={handleExportFullMonthPDF}
+              onClick={handlePreviewWeeklyPDF}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 dark:border-indigo-700 bg-white dark:bg-slate-800 hover:bg-indigo-50 dark:hover:bg-slate-700 px-3 py-1.5 text-xs font-bold text-indigo-800 dark:text-indigo-200 transition-colors shadow-2xs"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              <span>Preview Week PDF</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleExportWeeklyPDF}
               className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 px-3.5 py-1.5 text-xs font-bold text-white transition-colors shadow-xs"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>Export 1-Month PDF</span>
+              <span>Export Weekly PDF</span>
             </button>
           </div>
         </div>
