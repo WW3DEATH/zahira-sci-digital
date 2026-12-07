@@ -18,21 +18,14 @@ import {
   Equal,
   RotateCcw,
   Sigma,
-  KeyRound,
-  Eye,
-  EyeOff,
   Atom,
 } from 'lucide-react';
 import * as math from 'mathjs';
-import { collection, onSnapshot } from 'firebase/firestore';
-import { db } from '../../firebase';
 import { useAuth } from '../../context/AuthContext';
-import { Assignment, Submission, SchoolEvent } from '../../types';
-import { SEED_ASSIGNMENTS, SEED_SUBMISSIONS, SEED_SCHOOL_EVENTS } from '../../services/dataService';
+import { useSyncedSchoolContext } from '../../hooks/useSyncedSchoolContext';
 import { AIMarkdownMath } from './AIMarkdownMath';
 import { LiveMorphIcon } from './LiveVisuals';
 import { getApiUrl } from '../../services/apiConfig';
-import { generateClientStudentAssistantFallback } from '../../services/localTutorFallback';
 
 interface ChatMessage {
   id: string;
@@ -50,7 +43,8 @@ interface StudentAIChatWidgetProps {
 }
 
 export const StudentAIChatWidget: React.FC<StudentAIChatWidgetProps> = ({ onNavigate }) => {
-  const { userProfile, activeRole } = useAuth();
+  const { userProfile } = useAuth();
+  const schoolContext = useSyncedSchoolContext();
   const [isOpen, setIsOpen] = useState(false);
   const [inputMessage, setInputMessage] = useState('');
   const [loading, setLoading] = useState(false);
@@ -61,36 +55,12 @@ export const StudentAIChatWidget: React.FC<StudentAIChatWidgetProps> = ({ onNavi
   const [mathResult, setMathResult] = useState<string>('');
   const [mathError, setMathError] = useState<string>('');
 
-  // Custom Gemini API Key state (shared across AI chats)
-  const [showApiKeyDrawer, setShowApiKeyDrawer] = useState(false);
-  const [showApiKeyChars, setShowApiKeyChars] = useState(false);
-  const [customApiKey, setCustomApiKey] = useState<string>(() => {
-    try {
-      return localStorage.getItem('znc_custom_gemini_api_key') || '';
-    } catch {
-      return '';
-    }
-  });
-  const [apiKeyDraft, setApiKeyDraft] = useState<string>(() => {
-    try {
-      return localStorage.getItem('znc_custom_gemini_api_key') || '';
-    } catch {
-      return '';
-    }
-  });
-  const [apiKeySavedMsg, setApiKeySavedMsg] = useState<string | null>(null);
-
-  // Real-time school context data
-  const [assignments, setAssignments] = useState<Assignment[]>(SEED_ASSIGNMENTS);
-  const [submissions, setSubmissions] = useState<Submission[]>(SEED_SUBMISSIONS);
-  const [events, setEvents] = useState<SchoolEvent[]>(SEED_SCHOOL_EVENTS);
-
   // Initial welcome message
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       id: 'welcome',
       role: 'assistant',
-      content: `Assalamu Alaikum & Welcome! I am **244 AI**, your personal academic assistant for **Zahira College Mawanella (2k28 Science EM)**.\n\nI am equipped with **Math.js** for exact scientific calculations and **Google Gemini AI** for fast academic explanations.\n\nYou can ask me:\n• *"What assignments are due this week?"*\n• *"What is our class schedule today or tomorrow?"*\n• *"What digital badges can I earn for streaks, high quiz scores, and attendance?"*\n• *"Evaluate 4.5 * 10^3 * 9.8 * sin(30 deg)"*\n• *"Calculate the derivative of x^3 + 4x^2"*`,
+      content: `Assalamu Alaikum & Welcome! I am **244 AI**, powered by **Google Gemini AI** and **Math.js**.\n\nAsk me **any question** freely — general knowledge, science, math, coding, essays, homework, or your school schedule and assignments!`,
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     },
   ]);
@@ -121,48 +91,6 @@ export const StudentAIChatWidget: React.FC<StudentAIChatWidgetProps> = ({ onNavi
       setTimeout(() => inputRef.current?.focus(), 150);
     }
   }, [isOpen, showMathPanel]);
-
-  // Real-time assignments listener
-  useEffect(() => {
-    const unsub = onSnapshot(
-      collection(db, 'assignments'),
-      (snap) => {
-        const list: Assignment[] = [];
-        snap.forEach((d) => list.push(d.data() as Assignment));
-        if (list.length > 0) setAssignments(list);
-      },
-      () => {}
-    );
-    return () => unsub();
-  }, []);
-
-  // Real-time submissions listener
-  useEffect(() => {
-    const unsub = onSnapshot(
-      collection(db, 'submissions'),
-      (snap) => {
-        const list: Submission[] = [];
-        snap.forEach((d) => list.push(d.data() as Submission));
-        if (list.length > 0) setSubmissions(list);
-      },
-      () => {}
-    );
-    return () => unsub();
-  }, []);
-
-  // Real-time events listener
-  useEffect(() => {
-    const unsub = onSnapshot(
-      collection(db, 'events'),
-      (snap) => {
-        const list: SchoolEvent[] = [];
-        snap.forEach((d) => list.push(d.data() as SchoolEvent));
-        if (list.length > 0) setEvents(list);
-      },
-      () => {}
-    );
-    return () => unsub();
-  }, []);
 
   // Run Math.js evaluation
   const runMathEvaluation = (customExpr?: string) => {
@@ -215,67 +143,6 @@ export const StudentAIChatWidget: React.FC<StudentAIChatWidgetProps> = ({ onNavi
     setLoading(true);
 
     try {
-      // Build dynamic context regarding the student's actual coursework & timetable
-      const userSubs = submissions.filter((s) => s.studentId === userProfile?.userId);
-
-      const mappedAssignments = assignments.map((a) => {
-        const sub = userSubs.find((s) => s.assignmentId === a.id);
-        return {
-          title: a.title,
-          dueDate: a.dueDate,
-          maxMarks: a.maxMarks,
-          description: a.description,
-          instructions: a.instructions,
-          subject: a.subjectId || '2k28 Science EM',
-          isSubmitted: !!sub,
-          status: sub ? sub.status : 'not_submitted',
-          marksObtained: sub?.marksObtained,
-          feedback: sub?.feedback,
-        };
-      });
-
-      const timetable = [
-        {
-          day: 'Monday',
-          periods: [
-            { time: '08:00 - 09:30', subject: 'Combined Mathematics (Pure Maths - Calculus)', teacher: 'Dr. A. Kareem', room: 'Hall Sci-1' },
-            { time: '09:45 - 11:15', subject: 'Physics (Mechanics & Vectors)', teacher: 'Mrs. F. Nusrath', room: 'Physics Lab' },
-            { time: '11:30 - 13:00', subject: 'Chemistry (Physical Chemistry)', teacher: 'Mr. M. S. Farook', room: 'Chemistry Lab' },
-          ],
-        },
-        {
-          day: 'Tuesday',
-          periods: [
-            { time: '08:00 - 09:30', subject: 'Chemistry (Inorganic Chemistry & Periodic Table)', teacher: 'Mr. M. S. Farook', room: 'Room 204' },
-            { time: '09:45 - 11:15', subject: 'Combined Mathematics (Applied Maths - Statics)', teacher: 'Dr. A. Kareem', room: 'Hall Sci-1' },
-            { time: '11:30 - 13:00', subject: 'ICT / General English', teacher: 'Eng. K. Perera', room: 'Computer Lab' },
-          ],
-        },
-        {
-          day: 'Wednesday',
-          periods: [
-            { time: '08:00 - 09:30', subject: 'Physics (Waves, Oscillations & Sound)', teacher: 'Mrs. F. Nusrath', room: 'Physics Lab' },
-            { time: '09:45 - 11:15', subject: 'Combined Mathematics (Calculus Problem Solving)', teacher: 'Dr. A. Kareem', room: 'Hall Sci-1' },
-            { time: '11:30 - 13:00', subject: 'Chemistry Laboratory Practical', teacher: 'Mr. M. S. Farook', room: 'Chemistry Lab' },
-          ],
-        },
-        {
-          day: 'Thursday',
-          periods: [
-            { time: '08:00 - 09:30', subject: 'Physics Experimental Lab Practical', teacher: 'Mrs. F. Nusrath', room: 'Physics Lab' },
-            { time: '09:45 - 11:15', subject: 'Combined Mathematics (Trigonometry & Complex Numbers)', teacher: 'Dr. A. Kareem', room: 'Hall Sci-1' },
-            { time: '11:30 - 13:00', subject: 'Biology / General Science', teacher: 'Mrs. S. Zulaiha', room: 'Bio Hall' },
-          ],
-        },
-        {
-          day: 'Friday',
-          periods: [
-            { time: '08:00 - 09:30', subject: 'Combined Mathematics (Advanced Problem Seminar)', teacher: 'Dr. A. Kareem', room: 'Auditorium' },
-            { time: '09:45 - 11:00', subject: 'Weekly Model Exam Evaluation & Science Quiz', teacher: 'Faculty Panel', room: 'Auditorium' },
-          ],
-        },
-      ];
-
       const conversationHistory = [...messages, userMsg].map((m) => ({
         role: m.role,
         content: m.mathCalculation
@@ -283,44 +150,29 @@ export const StudentAIChatWidget: React.FC<StudentAIChatWidgetProps> = ({ onNavi
           : m.content,
       }));
 
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      const latestKey = (customApiKey || localStorage.getItem('znc_custom_gemini_api_key') || '').trim();
-      if (latestKey) {
-        headers['x-gemini-api-key'] = latestKey;
-      }
-
       const response = await fetch(getApiUrl('/api/gemini/student-assistant'), {
         method: 'POST',
-        headers,
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          apiKey: latestKey || undefined,
           messages: conversationHistory,
           studentContext: {
-            studentName: userProfile?.fullName || 'Scholar',
-            role: activeRole,
-            assignments: mappedAssignments,
-            timetable,
-            events: events.map((e) => ({
-              title: e.title,
-              date: e.startDate,
-              time: e.time,
-              type: e.type,
-              description: e.description,
-            })),
+            ...schoolContext,
+            studentName: userProfile?.fullName || schoolContext.studentName,
           },
         }),
       });
 
       const contentType = response.headers.get('content-type') || '';
-      if (!response.ok || !contentType.includes('application/json')) {
-        if (response.status === 404 || response.status === 405 || contentType.includes('text/html')) {
-          throw new Error('BACKEND_UNAVAILABLE');
-        }
-        throw new Error(`HTTP ${response.status}`);
+      if (!contentType.includes('application/json')) {
+        throw new Error('AI server endpoint is unreachable. Please verify the backend API deployment and GEMINI_API_KEY configuration.');
       }
 
       const data = await response.json();
-      const replyText = data.reply || data.error || 'Sorry, I could not process your query at this moment.';
+      if (!response.ok) {
+        throw new Error(data?.error || `HTTP ${response.status}`);
+      }
+
+      const replyText = data.reply || 'Sorry, I could not process your query at this moment.';
 
       const botMsg: ChatMessage = {
         id: `ast-${Date.now()}`,
@@ -331,23 +183,13 @@ export const StudentAIChatWidget: React.FC<StudentAIChatWidgetProps> = ({ onNavi
 
       setMessages((prev) => [...prev, botMsg]);
     } catch (e: any) {
-      console.warn('244 AI fallback activated:', e?.message || e);
-      const userSubs = submissions.filter((s) => s.studentId === userProfile?.userId);
-      const fallbackReply = generateClientStudentAssistantFallback(queryText, {
-        assignments: assignments.map((a) => ({
-          title: a.title,
-          subject: a.subjectId || 'Science EM',
-          dueDate: a.dueDate,
-          maxMarks: a.maxMarks,
-          isSubmitted: userSubs.some((s) => s.assignmentId === a.id),
-        })),
-      });
+      const errorText = e?.message || 'Unable to reach Gemini AI right now. Please try again.';
       setMessages((prev) => [
         ...prev,
         {
           id: `ast-${Date.now()}`,
           role: 'assistant',
-          content: fallbackReply,
+          content: `**Gemini AI Error:** ${errorText}`,
           timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         },
       ]);
@@ -361,25 +203,10 @@ export const StudentAIChatWidget: React.FC<StudentAIChatWidgetProps> = ({ onNavi
       {
         id: 'reset',
         role: 'assistant',
-        content: 'Chat history cleared. How can 244 AI assist you with your Zahira College assignments, schedule, digital badges, or Math.js calculations?',
+        content: 'Chat history cleared. Ask me any question or try a Math.js calculation!',
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       },
     ]);
-  };
-
-  const handleSaveCustomApiKey = () => {
-    const trimmed = apiKeyDraft.trim();
-    setCustomApiKey(trimmed);
-    try {
-      if (trimmed) {
-        localStorage.setItem('znc_custom_gemini_api_key', trimmed);
-        setApiKeySavedMsg('Gemini API key saved!');
-      } else {
-        localStorage.removeItem('znc_custom_gemini_api_key');
-        setApiKeySavedMsg('Custom API key cleared.');
-      }
-    } catch {}
-    setTimeout(() => setApiKeySavedMsg(null), 2500);
   };
 
   const handleInsertMathToChat = () => {
@@ -390,10 +217,10 @@ export const StudentAIChatWidget: React.FC<StudentAIChatWidgetProps> = ({ onNavi
   };
 
   const suggestionChips = [
-    { label: '📋 Assignments Due', query: 'What assignments are currently due and what are their deadlines?' },
-    { label: '⏰ Today\'s Schedule', query: 'What is our class schedule and timetable for today?' },
+    { label: '📋 Assignments Due', query: 'What assignments are currently published and what are their deadlines?' },
+    { label: '📅 Weekly Timetable', query: 'Show our complete weekly class timetable currently on the website.' },
+    { label: '⏰ Today\'s Classes', query: `What classes do we have scheduled for today (${schoolContext.todayDay})?` },
     { label: '📐 Solve: 15 * sin(pi/3)', query: 'calculate 15 * sin(pi/3)' },
-    { label: '🔬 Practical Labs', query: 'When are our scheduled Physics and Chemistry laboratory practicals?' },
   ];
 
   return (
@@ -426,29 +253,9 @@ export const StudentAIChatWidget: React.FC<StudentAIChatWidgetProps> = ({ onNavi
             </div>
 
             <div className="flex items-center gap-1">
-              {/* Custom Gemini API Key Toggle Button */}
-              <button
-                onClick={() => {
-                  setShowApiKeyDrawer(!showApiKeyDrawer);
-                  if (!showApiKeyDrawer) setShowMathPanel(false);
-                }}
-                className={`rounded-lg p-1.5 transition-colors flex items-center gap-1 text-xs font-bold ${
-                  showApiKeyDrawer || customApiKey
-                    ? 'bg-emerald-500 text-white shadow-xs'
-                    : 'text-blue-200 hover:text-white hover:bg-white/10'
-                }`}
-                title="Insert Custom Gemini API Key"
-              >
-                <KeyRound className="w-4 h-4" />
-                <span className="hidden sm:inline text-[10px]">{customApiKey ? 'Key Set' : 'API Key'}</span>
-              </button>
-
               {/* Math.js Toggle Button */}
               <button
-                onClick={() => {
-                  setShowMathPanel(!showMathPanel);
-                  if (!showMathPanel) setShowApiKeyDrawer(false);
-                }}
+                onClick={() => setShowMathPanel(!showMathPanel)}
                 className={`rounded-lg p-1.5 transition-colors flex items-center gap-1 text-xs font-bold ${
                   showMathPanel
                     ? 'bg-amber-400 text-slate-950 shadow-xs'
@@ -476,64 +283,6 @@ export const StudentAIChatWidget: React.FC<StudentAIChatWidgetProps> = ({ onNavi
               </button>
             </div>
           </div>
-
-          {/* CUSTOM GEMINI API KEY DRAWER */}
-          {showApiKeyDrawer && (
-            <div className="bg-slate-900 text-white p-3.5 border-b border-blue-950 shadow-inner animate-in slide-in-from-top-2 duration-150">
-              <div className="flex items-center justify-between text-xs mb-2">
-                <span className="font-bold flex items-center gap-1.5 text-emerald-300">
-                  <KeyRound className="w-4 h-4 text-emerald-400" />
-                  <span>Insert Gemini API Key</span>
-                </span>
-                <span className="text-[10px] text-slate-400">Stored locally in browser</span>
-              </div>
-              <div className="flex gap-2">
-                <div className="relative flex-1">
-                  <input
-                    type={showApiKeyChars ? 'text' : 'password'}
-                    value={apiKeyDraft}
-                    onChange={(e) => setApiKeyDraft(e.target.value)}
-                    placeholder="AIza..."
-                    className="w-full rounded-xl bg-slate-800 border border-slate-700 pl-3 pr-8 py-1.5 text-xs text-white font-mono placeholder-slate-500 focus:outline-none focus:border-emerald-400"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowApiKeyChars(!showApiKeyChars)}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
-                  >
-                    {showApiKeyChars ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                  </button>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleSaveCustomApiKey}
-                  className="rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 px-3 py-1.5 text-xs font-bold transition-all shrink-0"
-                >
-                  Save
-                </button>
-                {customApiKey && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setApiKeyDraft('');
-                      setCustomApiKey('');
-                      try {
-                        localStorage.removeItem('znc_custom_gemini_api_key');
-                      } catch {}
-                      setApiKeySavedMsg('Key cleared.');
-                      setTimeout(() => setApiKeySavedMsg(null), 2000);
-                    }}
-                    className="rounded-xl bg-slate-800 hover:bg-rose-900/60 border border-slate-700 text-rose-300 px-2.5 py-1.5 text-xs font-semibold shrink-0"
-                  >
-                    Clear
-                  </button>
-                )}
-              </div>
-              {apiKeySavedMsg && (
-                <p className="mt-1.5 text-[11px] text-emerald-300 font-semibold">{apiKeySavedMsg}</p>
-              )}
-            </div>
-          )}
 
           {/* MATH.JS SCIENTIFIC CALCULATOR DRAWER */}
           {showMathPanel && (
@@ -628,6 +377,16 @@ export const StudentAIChatWidget: React.FC<StudentAIChatWidgetProps> = ({ onNavi
             <div className="flex items-center gap-2">
               {onNavigate && (
                 <>
+                  <button
+                    onClick={() => {
+                      onNavigate('timetable');
+                      setIsOpen(false);
+                    }}
+                    className="text-blue-700 dark:text-blue-400 hover:text-blue-900 dark:hover:text-blue-200 hover:underline font-bold"
+                  >
+                    Timetable
+                  </button>
+                  <span className="text-blue-300 dark:text-slate-600">•</span>
                   <button
                     onClick={() => {
                       onNavigate('assignments');
@@ -746,7 +505,7 @@ export const StudentAIChatWidget: React.FC<StudentAIChatWidgetProps> = ({ onNavi
               type="text"
               value={inputMessage}
               onChange={(e) => setInputMessage(e.target.value)}
-              placeholder="Ask about assignments, schedule, or calc: 25 * sin(pi/4)..."
+              placeholder="Ask Gemini AI anything (any topic, homework, schedule, or calc)..."
               disabled={loading}
               className="flex-1 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 px-3.5 py-2.5 text-xs text-slate-800 dark:text-slate-100 placeholder-slate-400 dark:placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 focus:bg-white dark:focus:bg-slate-900 transition-all"
             />
