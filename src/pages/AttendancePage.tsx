@@ -29,7 +29,7 @@ import { jsPDF } from 'jspdf';
 import { collection, doc, onSnapshot, setDoc, deleteDoc } from 'firebase/firestore';
 import { db, sanitizeFirestoreDoc, handleFirestoreError, OperationType } from '../firebase';
 import { useAuth } from '../context/AuthContext';
-import { ALL_BATCHES_ID, useBatch, DEFAULT_BATCH_ID, isInBatch, resolveItemBatchId } from '../context/BatchContext';
+import { ALL_BATCHES_ID, useBatch, isInBatch } from '../context/BatchContext';
 import { AttendanceRecord, AttendanceStatus, AttendanceDayControl, SchoolClass, RosterStudent, ScheduledClass, StudentStream } from '../types';
 import { QRAttendanceModal } from '../components/attendance/QRAttendanceModal';
 import { PDFPreviewModal, PDFPreviewData } from '../components/common/PDFPreviewModal';
@@ -109,6 +109,18 @@ const abbreviateClassSubject = (subject: string): string => {
   return (words[0] || 'CLS').slice(0, 3).toUpperCase();
 };
 
+const parseTimeSlotStartMinutes = (timeSlot?: string): number => {
+  if (!timeSlot) return Number.MAX_SAFE_INTEGER;
+  const match = timeSlot.match(/(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i);
+  if (!match) return Number.MAX_SAFE_INTEGER;
+  let hours = Number(match[1]);
+  const minutes = Number(match[2] || '0');
+  const meridiem = match[3]?.toLowerCase();
+  if (meridiem === 'pm' && hours < 12) hours += 12;
+  if (meridiem === 'am' && hours === 12) hours = 0;
+  return hours * 60 + minutes;
+};
+
 export const AttendancePage: React.FC = () => {
   const { activeRole, userProfile } = useAuth();
   const { batches, activeBatchId, activeBatch, setActiveBatchId, isBatchLocked, getBatchName, resolveWriteBatchId } = useBatch();
@@ -125,7 +137,6 @@ export const AttendancePage: React.FC = () => {
   const [allClasses, setAllClasses] = useState<SchoolClass[]>([]);
   const [allStudents, setAllStudents] = useState<RosterStudent[]>([]);
   const [allScheduledClasses, setAllScheduledClasses] = useState<ScheduledClass[]>([]);
-  const [dismissedDefaultsMap, setDismissedDefaultsMap] = useState<Record<string, string[]>>({});
   const [loading, setLoading] = useState(true);
   const [savedSuccess, setSavedSuccess] = useState(false);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
@@ -186,12 +197,20 @@ export const AttendancePage: React.FC = () => {
     }
   }, [classes, selectedClassId]);
 
-  // Real-time listener for scheduled classes occurring in calendar & attendance
+  // Real-time listener for scheduled classes added via Add Academic Session (Attendance & Calendar)
   useEffect(() => {
     const unsub = onSnapshot(collection(db, 'scheduledClasses'), (snap) => {
       const list: ScheduledClass[] = [];
-      snap.forEach((d) => list.push(d.data() as ScheduledClass));
-      list.sort((a, b) => (a.timeSlot || '').localeCompare(b.timeSlot || ''));
+      snap.forEach((d) => {
+        const raw = d.data() as ScheduledClass;
+        const resolvedId = raw.id || d.id;
+        if (resolvedId.startsWith('default-')) return;
+        list.push({ ...raw, id: resolvedId });
+      });
+      list.sort((a, b) => {
+        const diff = parseTimeSlotStartMinutes(a.timeSlot) - parseTimeSlotStartMinutes(b.timeSlot);
+        return diff !== 0 ? diff : (a.timeSlot || '').localeCompare(b.timeSlot || '');
+      });
       setAllScheduledClasses(list);
     });
     return () => unsub();
@@ -201,22 +220,6 @@ export const AttendancePage: React.FC = () => {
     () => allScheduledClasses.filter((sc) => isInBatch(sc.batchId, activeBatchId)),
     [allScheduledClasses, activeBatchId]
   );
-
-  // Real-time listener for dismissed default sessions per date & batch
-  useEffect(() => {
-    const unsub = onSnapshot(collection(db, 'scheduledClassOverrides'), (snap) => {
-      const map: Record<string, string[]> = {};
-      snap.forEach((d) => {
-        const data = d.data() as { date?: string; batchId?: string; dismissedDefaultIds?: string[] };
-        if (data?.date && Array.isArray(data.dismissedDefaultIds)) {
-          const key = `${resolveItemBatchId(data.batchId)}__${data.date}`;
-          map[key] = data.dismissedDefaultIds;
-        }
-      });
-      setDismissedDefaultsMap(map);
-    });
-    return () => unsub();
-  }, []);
 
   // Real-time listener for attendance roster (strictly real entries; auto-purges legacy fake seed rows)
   useEffect(() => {
@@ -324,7 +327,9 @@ export const AttendancePage: React.FC = () => {
               r.date === selectedDate &&
               (!r.sessionId || r.sessionId === 'daily')
           )
-        : undefined);
+        : attendanceRecords.find(
+            (r) => r.date === selectedDate && r.sessionId === selectedSessionId
+          ));
 
     if (existing && existing.records) {
       const merged: Record<string, AttendanceStatus> = {};
@@ -431,8 +436,8 @@ export const AttendancePage: React.FC = () => {
 
       await setDoc(doc(db, 'attendance', recordId), record, { merge: true });
 
-      // Mirror status on custom scheduled class card if applicable
-      if (activeSessionObj && !activeSessionObj.id.startsWith('default-')) {
+      // Mirror status on scheduled class card if applicable
+      if (activeSessionObj) {
         await setDoc(
           doc(db, 'scheduledClasses', activeSessionObj.id),
           { attendanceTaken: true, attendanceRecords: register },
@@ -593,73 +598,17 @@ export const AttendancePage: React.FC = () => {
     }
   };
 
-  // Get default weekday academic sessions
-  const getDefaultWeekdayClasses = (dateStr: string): ScheduledClass[] => {
-    const dayOfWeek = new Date(dateStr + 'T00:00:00').getDay();
-    if (dayOfWeek < 1 || dayOfWeek > 5) return [];
-    return [
-      {
-        id: `default-${dateStr}-maths`,
-        batchId: writeBatchId,
-        batchName: writeBatchName,
-        classId: selectedClassId || 'general',
-        className: writeBatchName,
-        date: dateStr,
-        timeSlot: '08:00 - 09:30',
-        periodName: 'Period 1',
-        subject: 'Combined Mathematics',
-        topic: 'Calculus Theorems & Vector Kinematics',
-        teacherId: userProfile?.userId || 'faculty',
-        teacherName: 'ZNC Science Project management',
-        room: 'Science Complex - Hall 28',
-        createdAt: dateStr,
-      },
-      {
-        id: `default-${dateStr}-physics`,
-        batchId: writeBatchId,
-        batchName: writeBatchName,
-        classId: selectedClassId || 'general',
-        className: writeBatchName,
-        date: dateStr,
-        timeSlot: '09:45 - 11:15',
-        periodName: 'Period 2',
-        subject: 'Physics',
-        topic: 'Rotational Dynamics & Wave Interference',
-        teacherId: userProfile?.userId || 'faculty',
-        teacherName: 'ZNC Science Project management',
-        room: 'Science Complex - Physics Lab 1',
-        createdAt: dateStr,
-      },
-      {
-        id: `default-${dateStr}-chemistry`,
-        batchId: writeBatchId,
-        batchName: writeBatchName,
-        classId: selectedClassId || 'general',
-        className: writeBatchName,
-        date: dateStr,
-        timeSlot: '11:30 - 13:00',
-        periodName: 'Period 3',
-        subject: 'Chemistry',
-        topic: 'Equilibrium Constant & Electrochemistry',
-        teacherId: userProfile?.userId || 'faculty',
-        teacherName: 'ZNC Science Project management',
-        room: 'Science Complex - Chem Lab 2',
-        createdAt: dateStr,
-      },
-    ];
-  };
-
-  // Get scheduled classes occurring on selected date (merging custom Firestore records + non-dismissed defaults)
+  // Get scheduled academic sessions occurring on a given date (strictly real sessions added via Add Academic Session / Firestore)
   const getClassesForDate = (dateStr: string): ScheduledClass[] => {
-    const directMatches = scheduledClasses.filter((sc) => sc.date === dateStr);
-    const dismissedIds = dismissedDefaultsMap[`${writeBatchId}__${dateStr}`] || [];
-    const legacySessionOverride = directMatches.some((sc) => sc.id.startsWith('session-'));
-    const activeDefaults = legacySessionOverride
-      ? []
-      : getDefaultWeekdayClasses(dateStr).filter((def) => !dismissedIds.includes(def.id));
-    const combined = [...activeDefaults, ...directMatches];
-    combined.sort((a, b) => (a.timeSlot || '').localeCompare(b.timeSlot || ''));
-    return combined;
+    const matches = scheduledClasses.filter((sc) => sc.date === dateStr && !sc.id.startsWith('default-'));
+    matches.sort((a, b) => {
+      const diff = parseTimeSlotStartMinutes(a.timeSlot) - parseTimeSlotStartMinutes(b.timeSlot);
+      if (diff !== 0) return diff;
+      const slotCmp = (a.timeSlot || '').localeCompare(b.timeSlot || '');
+      if (slotCmp !== 0) return slotCmp;
+      return (a.createdAt || '').localeCompare(b.createdAt || '');
+    });
+    return matches;
   };
 
   // Reset selectedSessionId if it does not exist on newly selected date (except 'daily')
@@ -669,7 +618,7 @@ export const AttendancePage: React.FC = () => {
     if (!daySessions.some((s) => s.id === selectedSessionId)) {
       setSelectedSessionId('daily');
     }
-  }, [selectedDate, selectedSessionId, scheduledClasses, dismissedDefaultsMap, activeBatchId]);
+  }, [selectedDate, selectedSessionId, scheduledClasses, activeBatchId]);
 
   // Add new academic session on selectedDate (Teachers & Admins only)
   const handleCreateAcademicSession = async (e: React.FormEvent) => {
@@ -723,7 +672,8 @@ export const AttendancePage: React.FC = () => {
       setShowAddSessionModal(false);
       setNewSessionTopic('');
       setSelectedSessionId(classSessionId);
-      setStatusNotice(`Added academic session "${newSession.subject}" (${newSession.periodName} • ${newSession.timeSlot}) on ${selectedDate} for ${writeBatchName}.`);
+      setExportWeekDate(selectedDate);
+      setStatusNotice(`Added academic session "${newSession.subject}" (${newSession.periodName} • ${newSession.timeSlot}) on ${selectedDate} for ${writeBatchName} — synced with Weekly PDF.`);
       setTimeout(() => setStatusNotice(null), 4000);
     } catch (err) {
       console.error('Failed to add academic session:', err);
@@ -739,32 +689,13 @@ export const AttendancePage: React.FC = () => {
     setSessionToDelete(null);
 
     try {
-      if (target.id.startsWith('default-')) {
-        const overrideKey = `${writeBatchId}__${selectedDate}`;
-        const overrideDocId = writeBatchId === DEFAULT_BATCH_ID ? selectedDate : overrideKey;
-        const currentDismissed = dismissedDefaultsMap[overrideKey] || [];
-        const updatedDismissed = Array.from(new Set([...currentDismissed, target.id]));
-        setDismissedDefaultsMap((prev) => ({
-          ...prev,
-          [overrideKey]: updatedDismissed,
-        }));
-        await setDoc(
-          doc(db, 'scheduledClassOverrides', overrideDocId),
-          sanitizeFirestoreDoc({
-            date: selectedDate,
-            batchId: writeBatchId,
-            batchName: writeBatchName,
-            dismissedDefaultIds: updatedDismissed,
-            updatedAt: new Date().toISOString(),
-          }),
-          { merge: true }
-        );
-      } else {
-        setAllScheduledClasses((prev) => prev.filter((sc) => sc.id !== target.id));
-        await deleteDoc(doc(db, 'scheduledClasses', target.id));
-        await deleteDoc(doc(db, 'schoolEvents', `ev-class-${target.id}`)).catch(() => {});
+      setAllScheduledClasses((prev) => prev.filter((sc) => sc.id !== target.id));
+      if (selectedSessionId === target.id) {
+        setSelectedSessionId('daily');
       }
-      setStatusNotice(`Removed academic session "${target.subject}" on ${selectedDate}.`);
+      await deleteDoc(doc(db, 'scheduledClasses', target.id));
+      await deleteDoc(doc(db, 'schoolEvents', `ev-class-${target.id}`)).catch(() => {});
+      setStatusNotice(`Removed academic session "${target.subject}" on ${selectedDate} — Weekly PDF updated.`);
       setTimeout(() => setStatusNotice(null), 3500);
     } catch (err) {
       console.error('Failed to remove scheduled class:', err);
@@ -960,7 +891,9 @@ export const AttendancePage: React.FC = () => {
         return isAttendanceRecordActive(r, dayControlsMap, undefined, activeBatchId);
       });
 
-      const totalRecordedSessions = Math.max(weekRecords.length, 1);
+      const weekScheduledCount = scheduledClasses.filter(
+        (sc) => sc.date >= weekStart && sc.date <= weekEnd && !sc.id.startsWith('default-')
+      ).length;
 
       // Clean Official Internal Header - No Watermark
       doc.setFont('helvetica', 'bold');
@@ -992,8 +925,8 @@ export const AttendancePage: React.FC = () => {
       doc.setTextColor(15, 23, 42);
       doc.text(`Evaluation Week: ${weekRangeLabel}`, 20, 56);
       doc.text(`Target Batch: ${activeBatchName}`, 20, 62);
-      doc.text(`Sessions Evaluated: ${weekRecords.length > 0 ? totalRecordedSessions : 0}`, 130, 56);
-      doc.text(`Supervisor: ZNC Science Project management`, 130, 62);
+      doc.text(`Added Sessions: ${weekScheduledCount}  |  Saved Logs: ${weekRecords.length}`, 115, 56);
+      doc.text(`Supervisor: ZNC Science Project management`, 115, 62);
 
       // Table Header
       let y = 72;
@@ -1145,6 +1078,11 @@ export const AttendancePage: React.FC = () => {
       code: string;
       subject: string;
       timeSlot?: string;
+      periodName?: string;
+      room?: string;
+      topic?: string;
+      batchName?: string;
+      isScheduledSession?: boolean;
       isPlaceholder?: boolean;
       record?: AttendanceRecord;
       inlineRecords?: Record<string, AttendanceStatus>;
@@ -1156,7 +1094,21 @@ export const AttendancePage: React.FC = () => {
       columns: WeeklyClassColumn[];
     }
 
+    interface WeeklySessionDetailRow {
+      dayLabel: string;
+      dateStr: string;
+      code: string;
+      subject: string;
+      periodName: string;
+      timeSlot: string;
+      room: string;
+      topic: string;
+      batchName: string;
+      savedCount: number;
+    }
+
     const legendEntries = new Map<string, string>();
+    const scheduledSessionDetails: WeeklySessionDetailRow[] = [];
     let totalClassSessionsInWeek = 0;
     let activeDaysWithLogs = 0;
 
@@ -1183,40 +1135,75 @@ export const AttendancePage: React.FC = () => {
         return code;
       };
 
-      // 1. Add one column per class occurring created/scheduled for this day
+      // 1. Add one column strictly per real academic session added via Add Academic Session for this day
       dayClasses.forEach((cls) => {
+        const clsBatchId = cls.batchId || activeBatchId;
         const expectedRecId = buildAttendanceRecordId(
+          day.dateStr,
+          cls.classId || selectedClassId || 'general',
+          cls.id,
+          clsBatchId
+        );
+        const fallbackRecId = buildAttendanceRecordId(
           day.dateStr,
           selectedClassId || 'general',
           cls.id,
           activeBatchId
         );
         const matchedRec = dayRecs.find(
-          (r) => r.id === expectedRecId || r.sessionId === cls.id
+          (r) => r.id === expectedRecId || r.id === fallbackRecId || r.sessionId === cls.id
         );
         if (matchedRec) {
           matchedRecordIds.add(matchedRec.id);
         }
         const code = allocateCode(cls.subject || 'Class');
+        const resolvedBatchLabel = cls.batchName || getBatchName(cls.batchId);
         cols.push({
           key: `${day.dateStr}_${cls.id}`,
           code,
           subject: cls.subject || 'Class',
           timeSlot: cls.timeSlot,
+          periodName: cls.periodName,
+          room: cls.room,
+          topic: cls.topic,
+          batchName: resolvedBatchLabel,
+          isScheduledSession: true,
           record: matchedRec,
           inlineRecords: cls.attendanceRecords,
         });
+
+        const validRecordEntries = matchedRec
+          ? Object.keys(getValidAttendanceRecordsMap(matchedRec)).length
+          : cls.attendanceRecords
+          ? Object.keys(cls.attendanceRecords).length
+          : 0;
+
+        scheduledSessionDetails.push({
+          dayLabel: `${day.dayShort} ${day.dateShort}`,
+          dateStr: day.dateStr,
+          code,
+          subject: cls.subject || 'Class',
+          periodName: cls.periodName || 'Session',
+          timeSlot: cls.timeSlot || '—',
+          room: cls.room || '—',
+          topic: cls.topic || '—',
+          batchName: resolvedBatchLabel,
+          savedCount: validRecordEntries,
+        });
+
         totalClassSessionsInWeek++;
       });
 
-      // 2. Include any saved General Daily Roll-Call or other saved session logs on this day not already represented
+      // 2. Include saved General Daily Roll-Call (if explicitly marked) without pulling in deleted/preloaded default sessions
       dayRecs.forEach((rec) => {
         if (matchedRecordIds.has(rec.id)) return;
+        if (rec.sessionId && rec.sessionId.startsWith('default-')) return;
+        const isDaily = !rec.sessionId || rec.sessionId === 'daily';
+        if (!isDaily) return;
         const validMap = getValidAttendanceRecordsMap(rec);
         if (Object.keys(validMap).length === 0) return;
 
-        const isDaily = !rec.sessionId || rec.sessionId === 'daily';
-        const subj = isDaily ? 'General Daily Roll-Call' : rec.sessionSubject || 'Extra Session';
+        const subj = 'General Daily Roll-Call';
         const code = allocateCode(subj);
         cols.push({
           key: `${day.dateStr}_${rec.id}`,
@@ -1228,7 +1215,7 @@ export const AttendancePage: React.FC = () => {
         totalClassSessionsInWeek++;
       });
 
-      // 3. If no classes occurred and no logs exist on this day (e.g., weekend), keep 1 clean placeholder column
+      // 3. If no sessions were added and no daily logs exist on this day, keep 1 clean placeholder column
       if (cols.length === 0) {
         cols.push({
           key: `${day.dateStr}_none`,
@@ -1259,12 +1246,13 @@ export const AttendancePage: React.FC = () => {
     const fixedWidth = colNumW + colIndexW + colNameW + colStreamW + colSumPW + colSumLW + colSumAW + colRateW; // 117mm
     const daysTotalWidth = usableWidth - fixedWidth; // 160mm
     const subColW = daysTotalWidth / Math.max(totalSubCols, 1);
+    const showMicroTimeInHeader = subColW >= 12 && scheduledSessionDetails.length > 0;
 
     const classKeyItems = Array.from(legendEntries.entries()).map(([code, full]) => `${code} = ${full}`);
     const classKeyText =
       classKeyItems.length > 0
         ? `Class Columns Key: ${classKeyItems.join('   •   ')}`
-        : 'Class Columns Key: No scheduled class sessions found in this week';
+        : 'Class Columns Key: No academic sessions added for this week yet (use "Add Academic Session" to sync columns)';
     const classKeyLines = doc.splitTextToSize(classKeyText, usableWidth) as string[];
     const limitedKeyLines = classKeyLines.slice(0, 2);
     const firstPageTableY = 42 + limitedKeyLines.length * 3.6;
@@ -1296,7 +1284,7 @@ export const AttendancePage: React.FC = () => {
         doc.setFontSize(7.5);
         doc.setTextColor(71, 85, 105);
         doc.text(
-          `Active Days Logged: ${activeDaysWithLogs}/7   •   Classes in Week: ${totalClassSessionsInWeek}   •   Saved Logs: ${weekActiveRecords.length}   •   Generated: ${new Date().toLocaleString()}`,
+          `Active Days Logged: ${activeDaysWithLogs}/7   •   Added Sessions in Week: ${scheduledSessionDetails.length}   •   Total Matrix Columns: ${totalClassSessionsInWeek}   •   Generated: ${new Date().toLocaleString()}`,
           marginX,
           35
         );
@@ -1320,7 +1308,7 @@ export const AttendancePage: React.FC = () => {
 
     const drawTableHeader = (yPos: number): number => {
       const hdrRow1H = 6;
-      const hdrRow2H = 6.2;
+      const hdrRow2H = showMicroTimeInHeader ? 8.2 : 6.2;
       const totalHdrH = hdrRow1H + hdrRow2H;
 
       // Top header background
@@ -1333,20 +1321,21 @@ export const AttendancePage: React.FC = () => {
       doc.setFontSize(7);
       doc.setTextColor(30, 41, 59);
 
+      const centerY = yPos + totalHdrH / 2 + 1.2;
       let x = marginX;
-      doc.text('#', x + 2, yPos + 7.5);
+      doc.text('#', x + 2, centerY);
       x += colNumW;
       doc.line(x, yPos, x, yPos + totalHdrH);
 
-      doc.text('INDEX', x + 1.5, yPos + 7.5);
+      doc.text('INDEX', x + 1.5, centerY);
       x += colIndexW;
       doc.line(x, yPos, x, yPos + totalHdrH);
 
-      doc.text('STUDENT NAME', x + 2, yPos + 7.5);
+      doc.text('STUDENT NAME', x + 2, centerY);
       x += colNameW;
       doc.line(x, yPos, x, yPos + totalHdrH);
 
-      doc.text('STRM', x + 1.5, yPos + 7.5);
+      doc.text('STRM', x + 1.5, centerY);
       x += colStreamW;
       doc.line(x, yPos, x, yPos + totalHdrH);
 
@@ -1391,7 +1380,22 @@ export const AttendancePage: React.FC = () => {
             !group.enabled || col.isPlaceholder ? 163 : 64,
             !group.enabled || col.isPlaceholder ? 184 : 175
           );
-          doc.text(col.code, subX + subColW / 2, yPos + hdrRow1H + 4.3, { align: 'center' });
+          const codeY = showMicroTimeInHeader && !col.isPlaceholder && col.timeSlot
+            ? yPos + hdrRow1H + 3.6
+            : yPos + hdrRow1H + hdrRow2H / 2 + 1.1;
+          doc.text(col.code, subX + subColW / 2, codeY, { align: 'center' });
+
+          if (showMicroTimeInHeader && !col.isPlaceholder && col.timeSlot) {
+            const compactTime =
+              subColW >= 20
+                ? col.timeSlot.replace(/\s+/g, '')
+                : (col.timeSlot.split(/[-–]/)[0] || col.timeSlot).trim();
+            doc.setFont('helvetica', 'normal');
+            doc.setFontSize(4.4);
+            doc.setTextColor(group.enabled ? 71 : 148, group.enabled ? 85 : 163, group.enabled ? 105 : 184);
+            doc.text(compactTime.slice(0, 11), subX + subColW / 2, yPos + hdrRow1H + 6.9, { align: 'center' });
+          }
+
           subX += subColW;
         });
 
@@ -1403,22 +1407,22 @@ export const AttendancePage: React.FC = () => {
       doc.setFontSize(7);
       doc.setTextColor(22, 101, 52);
       doc.line(x, yPos, x, yPos + totalHdrH);
-      doc.text('P', x + colSumPW / 2, yPos + 7.5, { align: 'center' });
+      doc.text('P', x + colSumPW / 2, centerY, { align: 'center' });
       x += colSumPW;
 
       doc.setTextColor(180, 83, 9);
       doc.line(x, yPos, x, yPos + totalHdrH);
-      doc.text('L', x + colSumLW / 2, yPos + 7.5, { align: 'center' });
+      doc.text('L', x + colSumLW / 2, centerY, { align: 'center' });
       x += colSumLW;
 
       doc.setTextColor(185, 28, 28);
       doc.line(x, yPos, x, yPos + totalHdrH);
-      doc.text('A', x + colSumAW / 2, yPos + 7.5, { align: 'center' });
+      doc.text('A', x + colSumAW / 2, centerY, { align: 'center' });
       x += colSumAW;
 
       doc.setTextColor(15, 23, 42);
       doc.line(x, yPos, x, yPos + totalHdrH);
-      doc.text('RATE', x + colRateW / 2, yPos + 7.5, { align: 'center' });
+      doc.text('RATE', x + colRateW / 2, centerY, { align: 'center' });
 
       return yPos + totalHdrH;
     };
@@ -1586,7 +1590,7 @@ export const AttendancePage: React.FC = () => {
     if (y + 14 > 195) {
       doc.addPage('a4', 'landscape');
       drawHeader(true);
-      y = 30;
+      y = 26;
     }
 
     const overallRate =
@@ -1600,10 +1604,117 @@ export const AttendancePage: React.FC = () => {
     doc.setFontSize(8);
     doc.setTextColor(15, 23, 42);
     doc.text(
-      `WEEKLY SUMMARY (${weekStart} TO ${weekEnd}):   Present/Excused Entries: ${cohortTotalPresent}   |   Late: ${cohortTotalLate}   |   Absent: ${cohortTotalAbsent}   |   Cohort Attendance Rate: ${overallRate}`,
+      `WEEKLY SUMMARY (${weekStart} TO ${weekEnd}):   Added Sessions: ${scheduledSessionDetails.length}   |   Present/Excused Entries: ${cohortTotalPresent}   |   Late: ${cohortTotalLate}   |   Absent: ${cohortTotalAbsent}   |   Cohort Attendance Rate: ${overallRate}`,
       marginX + 4,
       y + 9
     );
+
+    y += 16;
+
+    // Detailed Added Academic Sessions Schedule Section (Synced directly from Add Academic Session)
+    const drawSessionDetailsHeader = (startY: number): number => {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(15, 23, 42);
+      doc.text(
+        `ADDED ACADEMIC SESSIONS & DETAILS (${weekStart} TO ${weekEnd})`,
+        marginX,
+        startY + 3.5
+      );
+
+      const tblY = startY + 5.5;
+      doc.setFillColor(226, 232, 240);
+      doc.rect(marginX, tblY, usableWidth, 6.2, 'F');
+      doc.setDrawColor(148, 163, 184);
+      doc.rect(marginX, tblY, usableWidth, 6.2);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(6.8);
+      doc.setTextColor(30, 41, 59);
+      doc.text('DAY & DATE', marginX + 2, tblY + 4.3);
+      doc.text('COL', marginX + 38, tblY + 4.3);
+      doc.text('SUBJECT', marginX + 52, tblY + 4.3);
+      doc.text('PERIOD & TIME SLOT', marginX + 104, tblY + 4.3);
+      doc.text('ROOM / LECTURE HALL', marginX + 156, tblY + 4.3);
+      doc.text('TOPIC / DETAILS', marginX + 206, tblY + 4.3);
+
+      return tblY + 6.2;
+    };
+
+    if (scheduledSessionDetails.length === 0) {
+      if (y + 15 > 195) {
+        doc.addPage('a4', 'landscape');
+        drawHeader(true);
+        y = 26;
+      }
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(203, 213, 225);
+      doc.roundedRect(marginX, y, usableWidth, 11, 1.5, 1.5, 'FD');
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(7.8);
+      doc.setTextColor(71, 85, 105);
+      doc.text(
+        `ADDED ACADEMIC SESSIONS: No sessions added for ${weekStart} to ${weekEnd}. Use "Add Academic Session" on the Attendance page to create classes and sync columns here.`,
+        marginX + 4,
+        y + 7
+      );
+    } else {
+      if (y + 18 > 194) {
+        doc.addPage('a4', 'landscape');
+        drawHeader(true);
+        y = 26;
+      }
+      y = drawSessionDetailsHeader(y);
+
+      scheduledSessionDetails.forEach((item, idx) => {
+        const topicDetail =
+          activeBatchId === ALL_BATCHES_ID
+            ? `${item.topic !== '—' ? `${item.topic} ` : ''}[${item.batchName}]`
+            : item.topic;
+        const topicLines = doc.splitTextToSize(topicDetail || '—', 69) as string[];
+        const subjectLines = doc.splitTextToSize(item.subject, 50) as string[];
+        const lineCount = Math.max(1, Math.min(2, topicLines.length), Math.min(2, subjectLines.length));
+        const detailRowH = lineCount > 1 ? 8.2 : 5.6;
+
+        if (y + detailRowH > 195) {
+          doc.addPage('a4', 'landscape');
+          drawHeader(true);
+          y = drawSessionDetailsHeader(26);
+        }
+
+        if (idx % 2 === 1) {
+          doc.setFillColor(248, 250, 252);
+          doc.rect(marginX, y, usableWidth, detailRowH, 'F');
+        }
+        doc.setDrawColor(226, 232, 240);
+        doc.rect(marginX, y, usableWidth, detailRowH);
+
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(6.6);
+        doc.setTextColor(15, 23, 42);
+        doc.text(`${item.dayLabel}`, marginX + 2, y + 3.8);
+
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(29, 78, 216);
+        doc.text(item.code, marginX + 38, y + 3.8);
+
+        doc.setFont('helvetica', 'bold');
+        doc.setTextColor(15, 23, 42);
+        subjectLines.slice(0, 2).forEach((ln, li) => {
+          doc.text(ln, marginX + 52, y + 3.8 + li * 3.2);
+        });
+
+        doc.setFont('helvetica', 'normal');
+        doc.setTextColor(51, 65, 85);
+        doc.text(`${item.periodName} • ${item.timeSlot}`.slice(0, 34), marginX + 104, y + 3.8);
+        doc.text(item.room.slice(0, 30), marginX + 156, y + 3.8);
+        topicLines.slice(0, 2).forEach((ln, li) => {
+          doc.text(ln, marginX + 206, y + 3.8 + li * 3.2);
+        });
+
+        y += detailRowH;
+      });
+    }
 
     const totalPages = doc.getNumberOfPages();
     for (let page = 1; page <= totalPages; page++) {
@@ -2193,7 +2304,7 @@ export const AttendancePage: React.FC = () => {
                 Export Weekly Attendance in a Single PDF ({exportWeekDays[0]?.dateShort} – {exportWeekDays[6]?.dateShort})
               </p>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Includes all enrolled scholars for 1 week ({exportWeekStart} to {exportWeekEnd}) with separate columns per class occurring each day for <strong className="text-slate-700 dark:text-slate-200">{activeBatchName}</strong>
+                Includes all enrolled scholars for 1 week ({exportWeekStart} to {exportWeekEnd}), synced live with columns &amp; full details from Add Academic Session for <strong className="text-slate-700 dark:text-slate-200">{activeBatchName}</strong>
               </p>
             </div>
           </div>
@@ -2382,7 +2493,9 @@ export const AttendancePage: React.FC = () => {
               activeBatchId
             );
             const isSessSaved = attendanceRecords.some(
-              (r) => r.id === sessDocId && Object.keys(r.records || {}).length > 0
+              (r) =>
+                (r.id === sessDocId || (r.date === selectedDate && r.sessionId === cls.id)) &&
+                Object.keys(r.records || {}).length > 0
             );
             const isSelected = selectedSessionId === cls.id;
 
@@ -2429,6 +2542,12 @@ export const AttendancePage: React.FC = () => {
               </div>
             );
           })}
+
+          {classesToday.length === 0 && (
+            <div className="flex items-center px-3 py-2 rounded-xl border border-dashed border-slate-300 bg-white/70 text-[11px] text-slate-500">
+              No academic sessions added on {selectedDate} yet — click &quot;Add Academic Session&quot; to add classes and sync Weekly PDF columns.
+            </div>
+          )}
         </div>
       </div>
 
