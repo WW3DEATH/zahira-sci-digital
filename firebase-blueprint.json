@@ -727,6 +727,25 @@
         "updatedAt": { "type": "string" }
       },
       "required": ["id", "recordingId", "userId", "watched", "updatedAt"]
+    },
+    "projectTeacher": {
+      "title": "Project Teacher Profile",
+      "description": "Publicly showcased Science Project teacher cards managed by Administrators and displayed in the auto-scrolling homepage showcase",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "profession": { "type": "string" },
+        "experience": { "type": "string" },
+        "imageUrl": { "type": "string" },
+        "description": { "type": "string" },
+        "displayOrder": { "type": "number" },
+        "createdBy": { "type": "string" },
+        "createdByName": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "updatedAt": { "type": "string" }
+      },
+      "required": ["id", "name", "profession", "experience", "description", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -877,6 +896,10 @@
     "/recordingTeachers/{teacherId}": {
       "schema": { "$ref": "recordingTeacher" },
       "description": "Manually added bulk list of teachers and their subjects for uploading and filtering class recordings"
+    },
+    "/projectTeachers/{teacherId}": {
+      "schema": { "$ref": "projectTeacher" },
+      "description": "Project teacher showcase profiles managed by Admins for the public homepage left-to-right marquee"
     }
   }
 }
