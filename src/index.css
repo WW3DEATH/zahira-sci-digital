@@ -366,6 +366,63 @@ button:not(:disabled):active,
   animation: buttonClickReboundWide 360ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+@keyframes teachersMarqueeLTR {
+  0% {
+    transform: translate3d(-50%, 0, 0);
+  }
+  100% {
+    transform: translate3d(0%, 0, 0);
+  }
+}
+
+.teachers-marquee-viewport {
+  overflow: hidden;
+}
+
+.teachers-marquee-track {
+  display: flex;
+  width: max-content;
+  will-change: transform;
+  animation: teachersMarqueeLTR 40s linear infinite;
+}
+
+.teachers-marquee-track--extended {
+  animation-duration: 56s;
+}
+
+.teachers-marquee-track--long {
+  animation-duration: 74s;
+}
+
+.teachers-marquee-viewport:hover .teachers-marquee-track,
+.teachers-marquee-viewport:focus-within .teachers-marquee-track,
+.teachers-marquee-track--paused {
+  animation-play-state: paused !important;
+}
+
+.teachers-card-zoom {
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 260ms ease, border-color 260ms ease;
+  transform-origin: center center;
+  will-change: transform;
+}
+
+.teachers-card-zoom:hover,
+.teachers-card-zoom:focus-visible,
+.teachers-card-zoom--active {
+  transform: scale(1.065) translateY(-6px);
+  z-index: 20;
+}
+
+.teachers-card-zoom:hover .teachers-card-photo,
+.teachers-card-zoom:focus-visible .teachers-card-photo,
+.teachers-card-zoom--active .teachers-card-photo {
+  transform: scale(1.05);
+}
+
+.teachers-card-photo {
+  transition: transform 360ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .live-gradient-banner,
   .live-gradient-vibrant,
@@ -377,8 +434,21 @@ button:not(:disabled):active,
   .live-orbit-spin-reverse,
   .live-float-soft,
   .btn-click-rebound,
-  .btn-click-rebound-wide {
+  .btn-click-rebound-wide,
+  .teachers-marquee-track {
     animation: none !important;
+  }
+
+  .teachers-marquee-viewport {
+    overflow-x: auto;
+  }
+
+  .teachers-marquee-track {
+    transform: none !important;
+  }
+
+  .teachers-marquee-clone {
+    display: none !important;
   }
 
   button:not(:disabled):active,
@@ -386,4 +456,3 @@ button:not(:disabled):active,
     scale: 1;
   }
 }
-
