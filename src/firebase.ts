@@ -14,7 +14,7 @@ try {
   firestoreDb = initializeFirestore(
     app,
     {
-      experimentalForceLongPolling: true,
+      experimentalAutoDetectLongPolling: true,
       ignoreUndefinedProperties: true,
     },
     customDbId && customDbId !== '(default)' ? customDbId : undefined
