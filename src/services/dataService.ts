@@ -347,111 +347,116 @@ export async function purgeDummyProfilesAndClasses() {
   }
 }
 
+let bootSeedPromise: Promise<void> | null = null;
+const BOOT_SEED_CACHE_KEY = 'zahira_boot_seed_verified_v2';
+
 // Seeding engine to populate Firestore on initial boot with Zahira College data
 export async function seedInitialDatabaseIfEmpty() {
-  try {
-    // Purge legacy dummy accounts and classes
-    await purgeDummyProfilesAndClasses();
-
-    // Ensure requested administrator account (mnmjaasim@gmail.com) exists in Firestore userProfiles
-    const adminRef = doc(db, 'userProfiles', 'admin_mnmjaasim');
-    const adminSnap = await getDoc(adminRef).catch(() => null);
-    if (!adminSnap || !adminSnap.exists()) {
-      await setDoc(
-        adminRef,
-        {
-          userId: 'admin_mnmjaasim',
-          email: 'mnmjaasim@gmail.com',
-          fullName: 'Science Project Admin',
-          role: 'admin',
-          indexNumber: '2860003',
-          avatarUrl: '',
-          bio: 'Administrator - Zahira College Science Project Management',
-          assignedClassIds: [],
-          enrolledClassIds: [],
-          createdAt: new Date().toISOString(),
-        },
-        { merge: true }
-      ).catch(() => {});
-    }
-
-    const settingsSnap = await getDoc(doc(db, 'schoolSettings', 'main-settings'));
-    const eventsSnap = await getDocs(collection(db, 'schoolEvents'));
-    
-    // Seed events if not already present
-    if (eventsSnap.empty) {
-      for (const ev of SEED_SCHOOL_EVENTS) {
-        await setDoc(doc(db, 'schoolEvents', ev.id), ev, { merge: true });
+  if (typeof window !== 'undefined') {
+    try {
+      if (localStorage.getItem(BOOT_SEED_CACHE_KEY) === 'true') {
+        return;
       }
+    } catch {
+      // ignore storage errors
     }
+  }
+  if (bootSeedPromise) {
+    return bootSeedPromise;
+  }
 
-    if (settingsSnap.exists()) {
-      const currentSchoolName = settingsSnap.data()?.schoolName;
-      if (
-        currentSchoolName === 'Zahira College 2k28 Science EM' ||
-        currentSchoolName === 'Zahira College Science Project Management'
-      ) {
+  bootSeedPromise = (async () => {
+    try {
+      const settingsSnap = await getDoc(doc(db, 'schoolSettings', 'main-settings'));
+      if (settingsSnap.exists()) {
+        const currentSchoolName = settingsSnap.data()?.schoolName;
+        if (
+          currentSchoolName === 'Zahira College 2k28 Science EM' ||
+          currentSchoolName === 'Zahira College Science Project Management'
+        ) {
+          await setDoc(
+            doc(db, 'schoolSettings', SEED_SETTING.id),
+            {
+              schoolName: SEED_SETTING.schoolName,
+              marqueeNotice: SEED_SETTING.marqueeNotice,
+            },
+            { merge: true }
+          );
+        }
+        if (currentSchoolName) {
+          try {
+            localStorage.setItem(BOOT_SEED_CACHE_KEY, 'true');
+          } catch {}
+          return;
+        }
+      }
+
+      // Purge legacy dummy accounts and classes only on first uninitialized boot
+      await purgeDummyProfilesAndClasses();
+
+      // Ensure requested administrator account (mnmjaasim@gmail.com) exists in Firestore userProfiles
+      const adminRef = doc(db, 'userProfiles', 'admin_mnmjaasim');
+      const adminSnap = await getDoc(adminRef).catch(() => null);
+      if (!adminSnap || !adminSnap.exists()) {
         await setDoc(
-          doc(db, 'schoolSettings', SEED_SETTING.id),
+          adminRef,
           {
-            schoolName: SEED_SETTING.schoolName,
-            marqueeNotice: SEED_SETTING.marqueeNotice,
+            userId: 'admin_mnmjaasim',
+            email: 'mnmjaasim@gmail.com',
+            fullName: 'Science Project Admin',
+            role: 'admin',
+            indexNumber: '2860003',
+            avatarUrl: '',
+            bio: 'Administrator - Zahira College Science Project Management',
+            assignedClassIds: [],
+            enrolledClassIds: [],
+            createdAt: new Date().toISOString(),
           },
           { merge: true }
-        );
+        ).catch(() => {});
       }
-      if (
-        currentSchoolName === SEED_SETTING.schoolName ||
-        (currentSchoolName &&
-          currentSchoolName !== 'Zahira College 2k28 Science EM' &&
-          currentSchoolName !== 'Zahira College Science Project Management')
-      ) {
-        return; // Core metadata already up to date
+
+      const eventsSnap = await getDocs(collection(db, 'schoolEvents'));
+      if (eventsSnap.empty) {
+        for (const ev of SEED_SCHOOL_EVENTS) {
+          await setDoc(doc(db, 'schoolEvents', ev.id), ev, { merge: true });
+        }
       }
+
+      console.log('Synchronizing Zahira College Mawanella Science Project EM Firestore records...');
+
+      for (const s of SEED_SUBJECTS) {
+        await setDoc(doc(db, 'subjects', s.id), s, { merge: true });
+      }
+      for (const m of SEED_MATERIALS) {
+        await setDoc(doc(db, 'learningMaterials', m.id), m, { merge: true });
+      }
+      for (const a of SEED_ASSIGNMENTS) {
+        await setDoc(doc(db, 'assignments', a.id), a, { merge: true });
+      }
+      for (const t of SEED_TESTS) {
+        await setDoc(doc(db, 'tests', t.id), t, { merge: true });
+      }
+      for (const an of SEED_ANNOUNCEMENTS) {
+        await setDoc(doc(db, 'announcements', an.id), an, { merge: true });
+      }
+      for (const q of SEED_QUIZZES) {
+        await setDoc(doc(db, 'quizzes', q.id), q, { merge: true });
+      }
+      for (const d of SEED_DISCUSSIONS) {
+        await setDoc(doc(db, 'discussions', d.id), d, { merge: true });
+      }
+      await setDoc(doc(db, 'schoolSettings', SEED_SETTING.id), SEED_SETTING, { merge: true });
+
+      try {
+        localStorage.setItem(BOOT_SEED_CACHE_KEY, 'true');
+      } catch {}
+
+      console.log('Zahira College 2k28 Science EM records synced to Firestore.');
+    } catch (error) {
+      console.warn('Initial Firestore seeding note:', error);
     }
+  })();
 
-    console.log('Synchronizing Zahira College Mawanella Science Project EM Firestore records...');
-
-    // Subjects
-    for (const s of SEED_SUBJECTS) {
-      await setDoc(doc(db, 'subjects', s.id), s, { merge: true });
-    }
-
-    // Learning Materials
-    for (const m of SEED_MATERIALS) {
-      await setDoc(doc(db, 'learningMaterials', m.id), m, { merge: true });
-    }
-
-    // Assignments
-    for (const a of SEED_ASSIGNMENTS) {
-      await setDoc(doc(db, 'assignments', a.id), a, { merge: true });
-    }
-
-    // Tests
-    for (const t of SEED_TESTS) {
-      await setDoc(doc(db, 'tests', t.id), t, { merge: true });
-    }
-
-    // Announcements
-    for (const an of SEED_ANNOUNCEMENTS) {
-      await setDoc(doc(db, 'announcements', an.id), an, { merge: true });
-    }
-
-    // Quizzes
-    for (const q of SEED_QUIZZES) {
-      await setDoc(doc(db, 'quizzes', q.id), q, { merge: true });
-    }
-
-    // Discussions
-    for (const d of SEED_DISCUSSIONS) {
-      await setDoc(doc(db, 'discussions', d.id), d, { merge: true });
-    }
-
-    // School Settings
-    await setDoc(doc(db, 'schoolSettings', SEED_SETTING.id), SEED_SETTING, { merge: true });
-
-    console.log('Zahira College 2k28 Science EM records synced to Firestore.');
-  } catch (error) {
-    console.warn('Initial Firestore seeding note:', error);
-  }
+  return bootSeedPromise;
 }
