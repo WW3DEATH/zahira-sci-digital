@@ -64,6 +64,7 @@ import { useSiteConfig } from '../../context/SiteConfigContext';
 import { useTheme } from '../../context/ThemeContext';
 import {
   AdmissionFormRecord,
+  ProjectTeacher,
   QuizScoreEvent,
   YearlyResultReport,
 } from '../../types';
@@ -110,6 +111,43 @@ interface PdfViewerState {
   url: string;
   fileName: string;
 }
+
+const getTeacherInitials = (name: string) =>
+  name
+    .trim()
+    .split(/\s+/)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase() || '')
+    .join('') || 'ZT';
+
+const TeacherPortraitImage: React.FC<{ name: string; imageUrl?: string }> = ({
+  name,
+  imageUrl,
+}) => {
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [imageUrl]);
+
+  if (!imageUrl || failed) {
+    return (
+      <div className="w-full h-full flex items-center justify-center bg-gradient-to-br from-blue-900 via-blue-950 to-slate-900 text-white font-serif text-3xl font-bold select-none">
+        {getTeacherInitials(name)}
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={imageUrl}
+      alt={name}
+      referrerPolicy="no-referrer"
+      onError={() => setFailed(true)}
+      className="w-full h-full object-cover object-top"
+    />
+  );
+};
 
 const PROCESS_PILLARS = [
   {
@@ -256,6 +294,8 @@ export const ZahiraHomePage: React.FC<ZahiraHomePageProps> = ({
   const [rosterCount, setRosterCount] = useState<number | null>(null);
   const [admissionForms, setAdmissionForms] = useState<AdmissionFormRecord[]>([]);
   const [yearlyResults, setYearlyResults] = useState<YearlyResultReport[]>([]);
+  const [projectTeachers, setProjectTeachers] = useState<ProjectTeacher[]>([]);
+  const [activeTeacherKey, setActiveTeacherKey] = useState<string | null>(null);
 
   // Inquiry form state
   const [senderName, setSenderName] = useState('');
@@ -369,11 +409,30 @@ export const ZahiraHomePage: React.FC<ZahiraHomePageProps> = ({
       () => setYearlyResults([])
     );
 
+    const unsubTeachers = onSnapshot(
+      collection(db, 'projectTeachers'),
+      (snap) => {
+        const list: ProjectTeacher[] = [];
+        snap.forEach((docSnap) => {
+          list.push({ ...(docSnap.data() as ProjectTeacher), id: docSnap.id });
+        });
+        list.sort((a, b) => {
+          const orderA = typeof a.displayOrder === 'number' ? a.displayOrder : 9999;
+          const orderB = typeof b.displayOrder === 'number' ? b.displayOrder : 9999;
+          if (orderA !== orderB) return orderA - orderB;
+          return new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime();
+        });
+        setProjectTeachers(list);
+      },
+      () => setProjectTeachers([])
+    );
+
     return () => {
       unsubScores();
       unsubRoster();
       unsubAdmissions();
       unsubResults();
+      unsubTeachers();
     };
   }, []);
 
@@ -551,8 +610,26 @@ export const ZahiraHomePage: React.FC<ZahiraHomePageProps> = ({
     [activeStream]
   );
 
+  const repeatedProjectTeachers = useMemo(() => {
+    if (projectTeachers.length === 0) return [];
+    const copies = Math.max(1, Math.ceil(6 / projectTeachers.length));
+    const list: ProjectTeacher[] = [];
+    for (let i = 0; i < copies; i++) {
+      list.push(...projectTeachers);
+    }
+    return list;
+  }, [projectTeachers]);
+
+  const marqueeDurationClass =
+    repeatedProjectTeachers.length > 10
+      ? 'teachers-marquee-track--long'
+      : repeatedProjectTeachers.length > 6
+      ? 'teachers-marquee-track--extended'
+      : '';
+
   const navItems = [
     { id: 'showcase', label: 'Showcase' },
+    { id: 'teachers', label: 'Teachers' },
     { id: 'batches', label: 'Batches' },
     { id: 'results', label: 'Results' },
     { id: 'admissions', label: 'Admissions' },
@@ -599,7 +676,7 @@ export const ZahiraHomePage: React.FC<ZahiraHomePageProps> = ({
 
           <nav
             aria-label="Primary Page Navigation"
-            className="hidden lg:flex items-center gap-6"
+            className="hidden lg:flex items-center gap-5 xl:gap-6"
           >
             {navItems.map((item) => (
               <button
@@ -1148,6 +1225,249 @@ export const ZahiraHomePage: React.FC<ZahiraHomePageProps> = ({
               </div>
             </div>
           </div>
+        </div>
+      </section>
+
+      {/* =================================================================== */}
+      {/* 3B. PROJECT TEACHERS SHOWCASE (Auto-Moving Left to Right)           */}
+      {/* =================================================================== */}
+      <section
+        id="teachers"
+        className="scroll-mt-20 py-16 sm:py-24 border-b border-slate-200/80 dark:border-slate-800/80 bg-slate-50 dark:bg-slate-950 overflow-hidden"
+      >
+        <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 space-y-10">
+          <motion.div
+            initial="hidden"
+            whileInView="visible"
+            viewport={{ once: true, amount: 0.2 }}
+            variants={fadeUp}
+            className="flex flex-col md:flex-row md:items-end justify-between gap-6"
+          >
+            <div className="space-y-2 max-w-2xl">
+              <p className="text-xs font-semibold tracking-wider uppercase text-blue-800 dark:text-blue-400">
+                Project Faculty · Science Project Educators
+              </p>
+              <h2 className="font-serif text-3xl sm:text-4xl font-bold tracking-tight text-slate-950 dark:text-white text-balance">
+                Meet the Teachers Guiding Zahira Science EM
+              </h2>
+            </div>
+            <div className="space-y-1 max-w-md">
+              <p className="text-sm text-slate-600 dark:text-slate-300">
+                Dedicated lecturers leading G.C.E. Advanced Level English Medium theory, practicals, and exam mentoring.
+              </p>
+              {projectTeachers.length > 0 && (
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                  Hover or hold any card to zoom &amp; pause scrolling · {projectTeachers.length}{' '}
+                  {projectTeachers.length === 1 ? 'Teacher' : 'Teachers'} Featured
+                </p>
+              )}
+            </div>
+          </motion.div>
+
+          {projectTeachers.length > 0 ? (
+            <div className="relative teachers-marquee-viewport -mx-4 sm:mx-0 py-8 -my-8">
+              {/* Soft edge gradients */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none hidden sm:block absolute inset-y-0 left-0 w-14 z-30 bg-gradient-to-r from-slate-50 dark:from-slate-950 to-transparent"
+              />
+              <div
+                aria-hidden="true"
+                className="pointer-events-none hidden sm:block absolute inset-y-0 right-0 w-14 z-30 bg-gradient-to-l from-slate-50 dark:from-slate-950 to-transparent"
+              />
+
+              <div
+                className={`teachers-marquee-track ${marqueeDurationClass} ${
+                  activeTeacherKey ? 'teachers-marquee-track--paused' : ''
+                }`}
+              >
+                {/* Segment A */}
+                <div className="flex items-stretch gap-6 pr-6 shrink-0">
+                  {repeatedProjectTeachers.map((teacher, idx) => {
+                    const cardKey = `a-${teacher.id}-${idx}`;
+                    const isZoomed = activeTeacherKey === cardKey;
+                    return (
+                      <article
+                        key={cardKey}
+                        tabIndex={0}
+                        onPointerEnter={(e) => {
+                          if (e.pointerType !== 'touch') setActiveTeacherKey(cardKey);
+                        }}
+                        onPointerLeave={(e) => {
+                          if (e.pointerType !== 'touch') {
+                            setActiveTeacherKey((curr) => (curr === cardKey ? null : curr));
+                          }
+                        }}
+                        onPointerDown={() => setActiveTeacherKey(cardKey)}
+                        onPointerUp={() =>
+                          setActiveTeacherKey((curr) => (curr === cardKey ? null : curr))
+                        }
+                        onPointerCancel={() =>
+                          setActiveTeacherKey((curr) => (curr === cardKey ? null : curr))
+                        }
+                        onTouchStart={() => setActiveTeacherKey(cardKey)}
+                        onTouchEnd={() =>
+                          setActiveTeacherKey((curr) => (curr === cardKey ? null : curr))
+                        }
+                        onTouchCancel={() =>
+                          setActiveTeacherKey((curr) => (curr === cardKey ? null : curr))
+                        }
+                        onFocus={() => setActiveTeacherKey(cardKey)}
+                        onBlur={() =>
+                          setActiveTeacherKey((curr) => (curr === cardKey ? null : curr))
+                        }
+                        className={`relative select-none touch-pan-y cursor-pointer w-[290px] sm:w-[330px] shrink-0 rounded-2xl border bg-white dark:bg-slate-900 overflow-hidden flex flex-col focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 teachers-card-zoom ${
+                          isZoomed
+                            ? 'teachers-card-zoom--active border-blue-500 dark:border-blue-400 shadow-2xl ring-2 ring-blue-500/20'
+                            : 'border-slate-200 dark:border-slate-800 shadow-xs hover:border-blue-500 dark:hover:border-blue-400 hover:shadow-2xl'
+                        }`}
+                      >
+                        <div className="aspect-[4/3] w-full bg-slate-100 dark:bg-slate-800 overflow-hidden shrink-0">
+                          <div className="w-full h-full teachers-card-photo">
+                            <TeacherPortraitImage
+                              name={teacher.name}
+                              imageUrl={teacher.imageUrl}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="p-5 flex-1 flex flex-col justify-between gap-3">
+                          <div className="space-y-1.5">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-semibold">
+                              <span className="uppercase tracking-wider text-blue-800 dark:text-blue-400">
+                                {teacher.profession}
+                              </span>
+                              <span aria-hidden="true" className="text-slate-400">
+                                ·
+                              </span>
+                              <span className="font-mono text-red-700 dark:text-red-400">
+                                {teacher.experience}
+                              </span>
+                            </div>
+                            <h3 className="font-serif text-xl font-bold text-slate-950 dark:text-white leading-snug">
+                              {teacher.name}
+                            </h3>
+                            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-3">
+                              {teacher.description}
+                            </p>
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+
+                {/* Segment B (Seamless clone for continuous Left -> Right loop) */}
+                <div
+                  aria-hidden="true"
+                  className="teachers-marquee-clone flex items-stretch gap-6 pr-6 shrink-0"
+                >
+                  {repeatedProjectTeachers.map((teacher, idx) => {
+                    const cardKey = `b-${teacher.id}-${idx}`;
+                    const isZoomed = activeTeacherKey === cardKey;
+                    return (
+                      <article
+                        key={cardKey}
+                        onPointerEnter={(e) => {
+                          if (e.pointerType !== 'touch') setActiveTeacherKey(cardKey);
+                        }}
+                        onPointerLeave={(e) => {
+                          if (e.pointerType !== 'touch') {
+                            setActiveTeacherKey((curr) => (curr === cardKey ? null : curr));
+                          }
+                        }}
+                        onPointerDown={() => setActiveTeacherKey(cardKey)}
+                        onPointerUp={() =>
+                          setActiveTeacherKey((curr) => (curr === cardKey ? null : curr))
+                        }
+                        onPointerCancel={() =>
+                          setActiveTeacherKey((curr) => (curr === cardKey ? null : curr))
+                        }
+                        onTouchStart={() => setActiveTeacherKey(cardKey)}
+                        onTouchEnd={() =>
+                          setActiveTeacherKey((curr) => (curr === cardKey ? null : curr))
+                        }
+                        onTouchCancel={() =>
+                          setActiveTeacherKey((curr) => (curr === cardKey ? null : curr))
+                        }
+                        className={`relative select-none touch-pan-y cursor-pointer w-[290px] sm:w-[330px] shrink-0 rounded-2xl border bg-white dark:bg-slate-900 overflow-hidden flex flex-col teachers-card-zoom ${
+                          isZoomed
+                            ? 'teachers-card-zoom--active border-blue-500 dark:border-blue-400 shadow-2xl ring-2 ring-blue-500/20'
+                            : 'border-slate-200 dark:border-slate-800 shadow-xs hover:border-blue-500 dark:hover:border-blue-400 hover:shadow-2xl'
+                        }`}
+                      >
+                        <div className="aspect-[4/3] w-full bg-slate-100 dark:bg-slate-800 overflow-hidden shrink-0">
+                          <div className="w-full h-full teachers-card-photo">
+                            <TeacherPortraitImage
+                              name={teacher.name}
+                              imageUrl={teacher.imageUrl}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="p-5 flex-1 flex flex-col justify-between gap-3">
+                          <div className="space-y-1.5">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-semibold">
+                              <span className="uppercase tracking-wider text-blue-800 dark:text-blue-400">
+                                {teacher.profession}
+                              </span>
+                              <span className="text-slate-400">·</span>
+                              <span className="font-mono text-red-700 dark:text-red-400">
+                                {teacher.experience}
+                              </span>
+                            </div>
+                            <h3 className="font-serif text-xl font-bold text-slate-950 dark:text-white leading-snug">
+                              {teacher.name}
+                            </h3>
+                            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 leading-relaxed line-clamp-3">
+                              {teacher.description}
+                            </p>
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-8 sm:p-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
+              <div className="flex items-start gap-4 max-w-2xl">
+                <div className="w-11 h-11 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-800 dark:text-blue-300 flex items-center justify-center shrink-0">
+                  <UserCheck className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <h3 className="font-serif text-xl font-bold text-slate-950 dark:text-white">
+                    Project Teachers Showcase Syncs From Admin Panel
+                  </h3>
+                  <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                    School Administrators can add each teacher&apos;s portrait, profession, years of experience, and brief bio inside the Admin Panel under <strong>Project Teachers</strong> to showcase them automatically here.
+                  </p>
+                </div>
+              </div>
+
+              {isSignedIn ? (
+                <button
+                  type="button"
+                  onClick={() => handleEnterLMS('admin_panel:teachers')}
+                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-blue-900 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 px-5 py-3 text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0"
+                >
+                  <LayoutDashboard className="w-4 h-4" />
+                  <span>Open Admin Panel</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onSignIn('admin_panel:teachers')}
+                  className="inline-flex items-center justify-center gap-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 px-5 py-3 text-xs font-semibold text-slate-800 dark:text-slate-100 transition-colors whitespace-nowrap shrink-0"
+                >
+                  <LogIn className="w-4 h-4 text-blue-800 dark:text-blue-400" />
+                  <span>Admin Sign In</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </section>
 
