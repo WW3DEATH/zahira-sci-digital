@@ -75,10 +75,12 @@ import {
 } from '../types';
 import { REAL_ADMIN_PROFILE } from '../services/dataService';
 import { HomepageSyncManager } from '../components/admin/HomepageSyncManager';
+import { ProjectTeachersManager } from '../components/admin/ProjectTeachersManager';
 
 type AdminTab =
   | 'branding'
   | 'homepage_sync'
+  | 'teachers'
   | 'batches'
   | 'subjects'
   | 'classes'
@@ -911,6 +913,7 @@ export const AdminMasterControlPage: React.FC<AdminMasterControlPageProps> = ({
               {[
                 { id: 'branding', label: 'Website Identity', icon: School },
                 { id: 'homepage_sync', label: 'Homepage Sync', icon: Globe },
+                { id: 'teachers', label: 'Project Teachers', icon: UserCheck },
                 { id: 'batches', label: `Batches (${batches.length})`, icon: Layers },
                 { id: 'subjects', label: `Subjects (${subjects.length})`, icon: BookOpen },
                 { id: 'classes', label: `Classes (${classes.length})`, icon: GraduationCap },
@@ -3465,6 +3468,8 @@ export const AdminMasterControlPage: React.FC<AdminMasterControlPageProps> = ({
       )}
 
       {activeTab === 'homepage_sync' && <HomepageSyncManager />}
+
+      {activeTab === 'teachers' && <ProjectTeachersManager onNotice={triggerNotice} />}
     </div>
   );
 };
