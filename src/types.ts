@@ -835,3 +835,16 @@ export interface RecordingWatchProgress {
   updatedAt: string;
 }
 
+export interface ProjectTeacher {
+  id: string;
+  name: string;
+  profession: string;
+  experience: string;
+  imageUrl: string;
+  description: string;
+  displayOrder?: number;
+  createdBy?: string;
+  createdByName?: string;
+  createdAt: string;
+  updatedAt: string;
+}
